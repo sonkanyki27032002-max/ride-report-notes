@@ -8,7 +8,13 @@
     />
     <meta name="theme-color" content="#f8fafc" />
     <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="RideReport" />
     <link rel="icon" type="image/png" href="./icons/favicon.png" />
+    <link rel="shortcut icon" type="image/png" href="./icons/favicon.png" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.json" />
     <title>Ride Report Notes - S.H.E Technical Department</title>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
     <script>
@@ -32,5 +38,18 @@
   <body class="bg-app text-primary antialiased selection:bg-amber-500 selection:text-slate-950">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      if (
+        'serviceWorker' in navigator &&
+        (window.location.protocol === 'https:' || window.location.protocol === 'http:') &&
+        window.location.hostname !== 'localhost' &&
+        window.location.hostname !== '127.0.0.1' &&
+        !window.Capacitor
+      ) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('./service-worker.js').catch(function () {});
+        });
+      }
+    </script>
   </body>
 </html>

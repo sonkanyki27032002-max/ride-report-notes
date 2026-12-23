@@ -84,23 +84,23 @@ async function inspectSingleLegacyDb(dbName: string): Promise<{
           }
 
           const reportList = reports as Array<{ title?: string }>;
-          const profileObj = (profiles as Array<{ key?: string; data?: unknown }>).find(
-            (p) => p?.key === 'current'
-          );
+          const profileObj = (
+            profiles as Array<{ key?: string; value?: unknown; data?: unknown }>
+          ).find((p) => p?.key === 'current');
 
           const discovery: LegacyDbDiscovery = {
             dbName,
             reportsCount: reports.length,
             areasCount: areas.length,
             findingsCount: findings.length,
-            hasProfile: Boolean(profileObj),
+            hasProfile: Boolean(profileObj?.value || profileObj?.data),
             reportTitles: reportList.map((r) => String(r.title || 'Untitled')).slice(0, 6),
           };
           const payload = {
             version: '2.0-legacy-browser-recovery',
             sourceDb: dbName,
             exportedAt: new Date().toISOString(),
-            profile: profileObj?.data || null,
+            profile: profileObj?.value || profileObj?.data || null,
             reports,
             areas,
             findings,
