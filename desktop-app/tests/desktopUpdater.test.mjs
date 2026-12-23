@@ -246,6 +246,12 @@ describe('Ride Report Notes Desktop — Auto Update & SQLite Safety Suite', () =
     expect(parsedReal.allowDowngrade).toBe(false);
     expect(parsedReal.allowPrerelease).toBe(false);
 
+    // Unsigned builds MUST NOT set publisherName in electron-builder.yml (prevents NsisUpdater signature error)
+    const builderYml = fs.readFileSync(path.resolve(__dirname, '../electron-builder.yml'), 'utf8');
+    if (builderYml.includes('signAndEditExecutable: false')) {
+      expect(builderYml).not.toMatch(/^\s*publisherName\s*:/m);
+    }
+
     const store = new DesktopSqliteStore(dir);
     await store.initialize();
     const mockAu = new MockAutoUpdater();

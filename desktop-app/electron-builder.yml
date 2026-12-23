@@ -28,10 +28,10 @@ win:
   icon: build/icon.png
   artifactName: RideReportNotes-Setup-${version}.${ext}
   # Avoids winCodeSign macOS symlink extraction error on non-admin Windows machines;
-  # override with -c.win.signAndEditExecutable=true when signing with an Authenticode cert in CI.
+  # do NOT set publisherName when builds are unsigned (otherwise NsisUpdater rejects unsigned updates
+  # with "New version X is not signed by the application owner" even after SHA-512 passes).
+  # Re-enable signAndEditExecutable + publisherName only when signing with a real Authenticode cert in CI.
   signAndEditExecutable: false
-  publisherName:
-    - S.H.E Technical Department
 
 nsis:
   oneClick: false

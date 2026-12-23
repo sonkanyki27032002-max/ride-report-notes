@@ -60,6 +60,9 @@ function translateUpdateError(err) {
   ) {
     return 'Không có kết nối Internet hoặc không thể kết nối tới máy chủ phát hành GitHub. Dữ liệu của bạn vẫn an toàn 100%, hãy kiểm tra mạng và bấm Thử lại.';
   }
+  if (lower.includes('not signed by the application owner') || lower.includes('is not digitally signed')) {
+    return 'Bản đang cài trên máy bật kiểm tra chữ ký Authenticode (publisherName) trong khi bộ cài chưa ký chứng chỉ thương mại. Hãy cài đè 1 lần bằng bộ cài v2.5.2 mới nhất — từ v2.5.2 trở đi Auto Update 1-click sẽ hoạt động mượt mà (xác minh SHA-512).';
+  }
   if (lower.includes('sha512') || lower.includes('checksum') || lower.includes('integrity')) {
     return 'Gói cập nhật không vượt qua bước kiểm tra toàn vẹn SHA-512 (file bị lỗi hoặc bị thay đổi khi tải). Đã hủy cài đặt để bảo vệ ứng dụng.';
   }
