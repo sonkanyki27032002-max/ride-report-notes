@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.6.0';
+export const APP_VERSION = '2.6.1';
 
 export function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';

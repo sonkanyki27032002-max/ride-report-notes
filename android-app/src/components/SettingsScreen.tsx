@@ -1458,23 +1458,41 @@ export const SettingsScreen: React.FC<Props> = ({
                         {oauthError || authDiag?.lastError}
                       </p>
                       {nativeAndroid && authDiag && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleConnectDrive('custom_tabs_pkce')}
-                            className="min-h-[38px] px-3.5 rounded-xl bg-accent text-accent-fg font-bold"
-                          >
-                            Thử đăng nhập qua trình duyệt (OAuth PKCE)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => copyText(authDiag.appSha1, 'APK SHA-1')}
-                            className="min-h-[38px] px-3 rounded-xl bg-surface border border-strong text-primary font-bold inline-flex items-center gap-1.5"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                            Chép SHA-1
-                          </button>
+                        <div className="space-y-2 pt-1">
+                          <div className="rounded-xl p-2.5 bg-surface border border-subtle text-[11px] font-mono text-primary space-y-1">
+                            <div className="break-all">
+                              <span className="text-muted">Package:</span> {authDiag.packageName}
+                            </div>
+                            <div className="break-all">
+                              <span className="text-muted">SHA-1 APK:</span> {authDiag.appSha1}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleConnectDrive('custom_tabs_pkce')}
+                              className="min-h-[38px] px-3.5 rounded-xl bg-accent text-accent-fg font-bold"
+                            >
+                              Thử đăng nhập qua trình duyệt (OAuth PKCE)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyText(authDiag.appSha1, 'SHA-1 APK')}
+                              className="min-h-[38px] px-3 rounded-xl bg-surface border border-strong text-primary font-bold inline-flex items-center gap-1.5"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              Chép SHA-1
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyText(authDiag.packageName, 'Package Name')}
+                              className="min-h-[38px] px-3 rounded-xl bg-surface border border-strong text-primary font-bold inline-flex items-center gap-1.5"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              Chép Package
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

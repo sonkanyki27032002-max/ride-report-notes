@@ -445,7 +445,7 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
     expect(manifestXml).toContain(
       'android:scheme="com.googleusercontent.apps.182926987961-p28rndtdo6lj51ihb100f14b8p3927tp"'
     );
-    expect(manifestXml).toContain('android:path="/oauth2redirect"');
+    expect(manifestXml).not.toContain('android:path="/oauth2redirect"');
 
     // 3. Platform auto-selection: Web -> Web Client ID; Android -> Android Client ID
     const nativeSpy = vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(false);
@@ -674,8 +674,8 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
       'utf8'
     );
     expect(gradle).toContain('applicationId "com.sungroup.ridereportnotes"');
-    expect(gradle).toContain('versionCode 20600');
-    expect(gradle).toContain('versionName "2.6.0"');
+    expect(gradle).toContain('versionCode 20601');
+    expect(gradle).toContain('versionName "2.6.1"');
   });
 
   it('ANDROID AUTO UPDATE: ignores Windows-only releases, verifies official GitHub APK + SHA-256 & anti-downgrade', () => {
@@ -764,11 +764,21 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
     ).toBe(false);
     expect(extractSha256Hex(`sha256:${sampleSha.toUpperCase()}`)).toBe(sampleSha);
 
-    // 3. Verify updated Android OAuth SHA-1 matches real keystore & ZERO Client Secret in Android config
+    // 3. Verify updated Android OAuth SHA-1 matches real keystore, PKCE IntentFilter has no broken hostless path, & ZERO Client Secret
     expect(GOOGLE_OAUTH_CONFIG.androidDebugSha1).toBe(
       '8A:F8:D3:C2:92:A6:BA:3D:5C:B4:E1:D2:F3:4A:9B:BD:1D:5B:67:E6'
     );
     expect(JSON.stringify(GOOGLE_OAUTH_CONFIG)).not.toContain('GOCSPX-');
+    expect(compareSemVer('2.6.1', '2.6.0')).toBe(1);
+
+    const manifest = fs.readFileSync(
+      path.resolve(__dirname, '../android/app/src/main/AndroidManifest.xml'),
+      'utf8'
+    );
+    expect(manifest).toContain(
+      '<data android:scheme="com.googleusercontent.apps.182926987961-p28rndtdo6lj51ihb100f14b8p3927tp" />'
+    );
+    expect(manifest).not.toContain('android:path="/oauth2redirect"');
   });
 
   it('CROSS-PLATFORM ADAPTERS, AUTO-SAVE DRAFTS & LEGACY WEB DB RECOVERY (SunGroupRideReportDB)', async () => {

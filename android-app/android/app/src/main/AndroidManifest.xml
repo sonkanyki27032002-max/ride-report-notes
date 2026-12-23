@@ -23,6 +23,11 @@
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
     </queries>
 
     <application
@@ -50,13 +55,12 @@
             </intent-filter>
 
             <!-- Official Google Android OAuth 2.0 reversed Client ID redirect URI for PKCE fallback -->
+            <!-- NOTE: Do NOT set android:path without android:host — Android IntentFilter ignores/mismatches path when host is absent! -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="com.googleusercontent.apps.182926987961-p28rndtdo6lj51ihb100f14b8p3927tp"
-                    android:path="/oauth2redirect" />
+                <data android:scheme="com.googleusercontent.apps.182926987961-p28rndtdo6lj51ihb100f14b8p3927tp" />
             </intent-filter>
         </activity>
 

@@ -16,6 +16,7 @@ import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.util.Log;
 
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
@@ -60,6 +61,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -88,6 +90,7 @@ import javax.crypto.spec.GCMParameterSpec;
 @CapacitorPlugin(name = "RideDriveAuth")
 public class RideDriveAuthPlugin extends Plugin {
 
+    private static final String TAG = "RideDriveAuth";
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEY_ALIAS = "rrn_drive_aes_gcm_key_v1";
     private static final String PREFS_NAME = "rrn_secure_drive_auth";
@@ -112,6 +115,8 @@ public class RideDriveAuthPlugin extends Plugin {
     private static final String SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file";
     private static final String SCOPE_PROFILE = "https://www.googleapis.com/auth/userinfo.profile";
     private static final String SCOPE_EMAIL = "https://www.googleapis.com/auth/userinfo.email";
+    private static final String PLAY_SCOPE_PROFILE = "profile";
+    private static final String PLAY_SCOPE_EMAIL = "email";
 
     private static final long TOKEN_REFRESH_BUFFER_MS = 120_000L;
 
@@ -163,7 +168,7 @@ public class RideDriveAuthPlugin extends Plugin {
                                     + "và (2) Tài khoản Google đã có trong mục Test users."
                     );
                 }
-            }, 2200);
+            }, 3500);
         }
     }
 
@@ -377,7 +382,11 @@ public class RideDriveAuthPlugin extends Plugin {
         try {
             // Check Google Play Services availability first; if missing/outdated, automatically fall back to Chrome Custom Tabs PKCE
             int gmsStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity);
+            Log.i(TAG, "Starting Play Services signIn. gmsStatus=" + gmsStatus
+                    + " pkg=" + getContext().getPackageName()
+                    + " sha1=" + getAppSigningSha1());
             if (gmsStatus != ConnectionResult.SUCCESS) {
+                Log.w(TAG, "Google Play Services unavailable (code=" + gmsStatus + "), switching to Chrome Custom Tabs PKCE.");
                 startCustomTabsPkceSignIn(call, getActiveClientId());
                 return;
             }
@@ -389,39 +398,67 @@ public class RideDriveAuthPlugin extends Plugin {
                 );
             }
 
-            List<Scope> scopes = Arrays.asList(
+            // Primary attempt uses canonical Play Services scopes (drive.file + email + profile).
+            // If Play Services returns Status Code 8 (INTERNAL_ERROR), automatically retry once with
+            // minimal scope (drive.file only) before reporting exact SHA-1 / OAuth root cause.
+            List<Scope> fullScopes = Arrays.asList(
                     new Scope(SCOPE_DRIVE_FILE),
-                    new Scope(SCOPE_PROFILE),
-                    new Scope(SCOPE_EMAIL)
+                    new Scope(PLAY_SCOPE_EMAIL),
+                    new Scope(PLAY_SCOPE_PROFILE)
             );
-            AuthorizationRequest req = AuthorizationRequest.builder()
-                    .setRequestedScopes(scopes)
-                    .build();
-
-            Identity.getAuthorizationClient(activity)
-                    .authorize(req)
-                    .addOnSuccessListener(authResult -> {
-                        if (authResult.hasResolution() && authResult.getPendingIntent() != null) {
-                            try {
-                                pendingPlayServicesCall = call;
-                                getBridge().saveCall(call);
-                                IntentSenderRequest senderReq = new IntentSenderRequest.Builder(
-                                        authResult.getPendingIntent().getIntentSender()).build();
-                                playAuthLauncher.launch(senderReq);
-                            } catch (Exception e) {
-                                pendingPlayServicesCall = null;
-                                call.reject("Không thể mở màn hình cấp quyền Google: " + e.getMessage(), e);
-                            }
-                        } else {
-                            handleAuthorizedPlayResult(call, authResult);
-                        }
-                    })
-                    .addOnFailureListener(e -> {
-                        call.reject(formatPlayServicesError(e), e);
-                    });
+            authorizeWithPlayServices(activity, call, fullScopes, true);
         } catch (Exception e) {
+            Log.e(TAG, "startPlayServicesSignIn exception: " + e.getMessage());
             call.reject("Lỗi khởi tạo Google OAuth Android: " + e.getMessage(), e);
         }
+    }
+
+    private void authorizeWithPlayServices(
+            Activity activity,
+            PluginCall call,
+            List<Scope> scopes,
+            boolean allowMinimalRetry
+    ) {
+        AuthorizationRequest req = AuthorizationRequest.builder()
+                .setRequestedScopes(scopes)
+                .build();
+
+        Identity.getAuthorizationClient(activity)
+                .authorize(req)
+                .addOnSuccessListener(authResult -> {
+                    if (authResult.hasResolution() && authResult.getPendingIntent() != null) {
+                        try {
+                            pendingPlayServicesCall = call;
+                            getBridge().saveCall(call);
+                            IntentSenderRequest senderReq = new IntentSenderRequest.Builder(
+                                    authResult.getPendingIntent().getIntentSender()).build();
+                            playAuthLauncher.launch(senderReq);
+                        } catch (Exception e) {
+                            pendingPlayServicesCall = null;
+                            call.reject("Không thể mở màn hình cấp quyền Google: " + e.getMessage(), e);
+                        }
+                    } else {
+                        handleAuthorizedPlayResult(call, authResult);
+                    }
+                })
+                .addOnFailureListener(e -> {
+                    int statusCode = (e instanceof ApiException) ? ((ApiException) e).getStatusCode() : -1;
+                    Log.w(TAG, "Play Services authorize() failed. statusCode=" + statusCode
+                            + " allowMinimalRetry=" + allowMinimalRetry
+                            + " pkg=" + getContext().getPackageName()
+                            + " sha1=" + getAppSigningSha1());
+                    if (allowMinimalRetry && statusCode == CommonStatusCodes.INTERNAL_ERROR) {
+                        Log.i(TAG, "Retrying Play Services authorize() with minimal drive.file scope only.");
+                        authorizeWithPlayServices(
+                                activity,
+                                call,
+                                Collections.singletonList(new Scope(SCOPE_DRIVE_FILE)),
+                                false
+                        );
+                        return;
+                    }
+                    call.reject(formatPlayServicesError(e), e);
+                });
     }
 
     private void handlePlayServicesAuthResult(ActivityResult result) {
@@ -503,7 +540,10 @@ public class RideDriveAuthPlugin extends Plugin {
                 case CommonStatusCodes.SIGN_IN_REQUIRED: // 4
                     return "Cần đăng nhập lại tài khoản Google trên thiết bị (Mã 4).";
                 case CommonStatusCodes.INTERNAL_ERROR: // 8
-                    return "Google Play Services gặp lỗi tạm thời (Mã 8). Vui lòng thử lại sau vài giây hoặc dùng nút Đăng nhập dự phòng (OAuth PKCE).";
+                    return "Google Play Services từ chối xác thực (Mã 8 - INTERNAL_ERROR). "
+                            + "Nguyên nhân thường gặp nhất là SHA-1 thực tế của APK (" + sha1 + ") CHƯA được đăng ký cho package "
+                            + pkg + " trên Google Cloud Console (Google Cloud vẫn đang lưu SHA-1 cũ). "
+                            + "Hãy thêm SHA-1 này vào Android OAuth Client trên Google Cloud Console, hoặc bấm nút 'Đăng nhập qua Trình duyệt (OAuth PKCE)' bên dưới.";
                 default:
                     return "Lỗi Google Play Services (Mã " + code + "): " + e.getMessage()
                             + " [Package: " + pkg + " | SHA-1: " + sha1 + "]";
@@ -558,8 +598,17 @@ public class RideDriveAuthPlugin extends Plugin {
                     + "&access_type=offline"
                     + "&prompt=consent";
 
-            CustomTabsIntent tabsIntent = new CustomTabsIntent.Builder().build();
-            tabsIntent.launchUrl(getActivity(), Uri.parse(authUrl));
+            Log.i(TAG, "Launching Chrome Custom Tabs OAuth PKCE. clientId=" + clientId + " redirectUri=" + redirectUri);
+            Uri parsedAuthUri = Uri.parse(authUrl);
+            try {
+                CustomTabsIntent tabsIntent = new CustomTabsIntent.Builder().build();
+                tabsIntent.launchUrl(getActivity(), parsedAuthUri);
+            } catch (Exception tabsEx) {
+                Log.w(TAG, "CustomTabs unavailable, falling back to system browser ACTION_VIEW: " + tabsEx.getMessage());
+                Intent browserIntent = new Intent(Intent.ACTION_VIEW, parsedAuthUri);
+                browserIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                getActivity().startActivity(browserIntent);
+            }
         } catch (Exception e) {
             clearPendingPkce();
             call.reject("Không thể mở Chrome Custom Tabs OAuth: " + e.getMessage(), e);
@@ -811,11 +860,7 @@ public class RideDriveAuthPlugin extends Plugin {
                 savedEmail = new JSONObject(userJson).optString("email", "");
             }
 
-            List<Scope> scopes = Arrays.asList(
-                    new Scope(SCOPE_DRIVE_FILE),
-                    new Scope(SCOPE_PROFILE),
-                    new Scope(SCOPE_EMAIL)
-            );
+            List<Scope> scopes = Collections.singletonList(new Scope(SCOPE_DRIVE_FILE));
             AuthorizationRequest.Builder builder = AuthorizationRequest.builder()
                     .setRequestedScopes(scopes);
             if (savedEmail != null && !savedEmail.trim().isEmpty() && savedEmail.contains("@")) {
@@ -891,6 +936,30 @@ public class RideDriveAuthPlugin extends Plugin {
                 u.put("email", raw.optString("email", ""));
                 if (raw.has("picture")) u.put("picture", raw.optString("picture"));
                 return u;
+            }
+        } catch (Exception ignored) {
+        }
+
+        // Fallback: when minimal drive.file scope is granted without userinfo scopes,
+        // fetch real displayName & emailAddress directly from Google Drive API /about!
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(
+                    "https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress,photoLink)").openConnection();
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(15000);
+            if (conn.getResponseCode() == 200) {
+                JSONObject raw = new JSONObject(readStreamText(conn.getInputStream()));
+                JSONObject driveUser = raw.optJSONObject("user");
+                if (driveUser != null) {
+                    JSONObject u = new JSONObject();
+                    String email = driveUser.optString("emailAddress", "");
+                    String name = driveUser.optString("displayName", !email.isEmpty() ? email : "Google Inspector");
+                    u.put("name", name);
+                    u.put("email", email);
+                    if (driveUser.has("photoLink")) u.put("picture", driveUser.optString("photoLink"));
+                    return u;
+                }
             }
         } catch (Exception ignored) {
         }
