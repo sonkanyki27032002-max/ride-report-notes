@@ -30,15 +30,22 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.android.gms.auth.GoogleAuthUtil;
+import com.google.android.gms.auth.UserRecoverableAuthException;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes;
 import com.google.android.gms.common.ConnectionResult;
 import com.google.android.gms.common.GoogleApiAvailability;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Scope;
+import com.google.android.gms.tasks.Task;
 import com.google.android.gms.tasks.Tasks;
 
 import org.json.JSONArray;
@@ -130,9 +137,14 @@ public class RideDriveAuthPlugin extends Plugin {
     private String pendingPkceClientId;
     private String pendingPkceRedirectUri;
     private String pendingPkceState;
+    private String pendingPkceFallbackReason;
     private long pkceLaunchedAtMs = 0L;
     private PluginCall pendingPlayServicesCall;
+    private PluginCall pendingGoogleSignInCall;
+    private GoogleSignInAccount pendingRecoverAccount;
     private ActivityResultLauncher<IntentSenderRequest> playAuthLauncher;
+    private ActivityResultLauncher<Intent> googleSignInLauncher;
+    private ActivityResultLauncher<Intent> googleAuthRecoverLauncher;
 
     @Override
     public void load() {
@@ -142,6 +154,16 @@ public class RideDriveAuthPlugin extends Plugin {
                     "rrn_google_drive_play_auth",
                     new ActivityResultContracts.StartIntentSenderForResult(),
                     this::handlePlayServicesAuthResult
+            );
+            googleSignInLauncher = getActivity().getActivityResultRegistry().register(
+                    "rrn_google_signin_drive",
+                    new ActivityResultContracts.StartActivityForResult(),
+                    this::handleGoogleSignInActivityResult
+            );
+            googleAuthRecoverLauncher = getActivity().getActivityResultRegistry().register(
+                    "rrn_google_auth_recover",
+                    new ActivityResultContracts.StartActivityForResult(),
+                    this::handleGoogleAuthRecoverResult
             );
         }
         Uri deferred = deferredRedirectUri;
@@ -161,11 +183,18 @@ public class RideDriveAuthPlugin extends Plugin {
         if (waitingCall != null && launchedAt > 0L) {
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                 if (pendingPkceCall == waitingCall && pkceLaunchedAtMs == launchedAt) {
+                    String fallbackNote = pendingPkceFallbackReason;
                     clearPendingPkce();
+                    String prefix = (fallbackNote != null && !fallbackNote.isEmpty())
+                            ? "Google Sign-In Native báo " + fallbackNote + "; ứng dụng đã tự chuyển sang Trình duyệt (OAuth PKCE) nhưng "
+                            : "Phiên đăng nhập trình duyệt (OAuth PKCE) ";
                     waitingCall.reject(
-                            "Phiên đăng nhập trình duyệt (OAuth PKCE) đã bị đóng hoặc Google chưa chuyển hướng về ứng dụng. "
-                                    + "Kiểm tra: (1) Đã bật 'Enable custom URI scheme' trong Android OAuth Client trên Google Cloud Console, "
-                                    + "và (2) Tài khoản Google đã có trong mục Test users."
+                            prefix
+                                    + "đã bị đóng hoặc Google chưa chuyển hướng về ứng dụng. "
+                                    + "Hãy kiểm tra trên Google Cloud Console (Project ride-report-notes): "
+                                    + "(1) Đã thêm SHA-1 thực tế " + getAppSigningSha1() + " cho package " + getContext().getPackageName() + ", "
+                                    + "(2) Đã bật 'Enable custom URI scheme' trong Android OAuth Client, và "
+                                    + "(3) Email Gmail của bạn có trong mục Test users."
                     );
                 }
             }, 3500);
@@ -183,6 +212,20 @@ public class RideDriveAuthPlugin extends Plugin {
             } catch (Exception ignored) {
             }
             playAuthLauncher = null;
+        }
+        if (googleSignInLauncher != null) {
+            try {
+                googleSignInLauncher.unregister();
+            } catch (Exception ignored) {
+            }
+            googleSignInLauncher = null;
+        }
+        if (googleAuthRecoverLauncher != null) {
+            try {
+                googleAuthRecoverLauncher.unregister();
+            } catch (Exception ignored) {
+            }
+            googleAuthRecoverLauncher = null;
         }
         executor.shutdownNow();
         super.handleOnDestroy();
@@ -353,9 +396,9 @@ public class RideDriveAuthPlugin extends Plugin {
 
     @PluginMethod
     public void signIn(PluginCall call) {
-        String method = call.getString("method", "play_services");
+        String method = call.getString("method", "google_signin");
         if (method == null || method.trim().isEmpty()) {
-            method = "play_services";
+            method = "google_signin";
         }
         String customCid = call.getString("clientId", "").trim();
         if (!customCid.isEmpty() && !customCid.equals(DEFAULT_ANDROID_CLIENT_ID)) {
@@ -364,13 +407,215 @@ public class RideDriveAuthPlugin extends Plugin {
         String activeClientId = customCid.isEmpty() ? getActiveClientId() : customCid;
 
         if ("custom_tabs_pkce".equalsIgnoreCase(method)) {
-            startCustomTabsPkceSignIn(call, activeClientId);
+            startCustomTabsPkceSignIn(call, activeClientId, null);
             return;
         }
 
-        // Default primary flow: official Google Play Services native AuthorizationClient
-        // Automatically binds to our Android OAuth Client ID via Package Name + Signing SHA-1!
-        startPlayServicesSignIn(call);
+        // Primary native Android flow: battle-tested GoogleSignInClient + GoogleAuthUtil.getToken()
+        // Bypasses Identity.getAuthorizationClient() Status Code 8 (INTERNAL_ERROR) bug,
+        // uses ZERO Client Secret, and cleanly distinguishes 8/10/7/12501 with automatic PKCE fallback!
+        startGoogleSignInPrimary(call, activeClientId);
+    }
+
+    private GoogleSignInClient buildGoogleSignInClient(Context ctx) {
+        GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestEmail()
+                .requestProfile()
+                .requestScopes(new Scope(SCOPE_DRIVE_FILE))
+                .build();
+        return GoogleSignIn.getClient(ctx, gso);
+    }
+
+    private void startGoogleSignInPrimary(PluginCall call, String activeClientId) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Android Activity chưa sẵn sàng để đăng nhập Google.");
+            return;
+        }
+        if (!isNetworkConnected()) {
+            call.reject("Không có kết nối Internet (NETWORK_ERROR). Vui lòng bật Wifi hoặc 4G và thử lại.");
+            return;
+        }
+        int gmsStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity);
+        Log.i(TAG, "Starting Tier-1 GoogleSignIn. gmsStatus=" + gmsStatus
+                + " pkg=" + getContext().getPackageName()
+                + " sha1=" + getAppSigningSha1());
+        if (gmsStatus != ConnectionResult.SUCCESS) {
+            Log.w(TAG, "Play Services unavailable (code=" + gmsStatus + "), falling back to Custom Tabs PKCE.");
+            startCustomTabsPkceSignIn(call, activeClientId, "Google Play Services không khả dụng (Mã " + gmsStatus + ")");
+            return;
+        }
+
+        try {
+            if (googleSignInLauncher == null) {
+                googleSignInLauncher = getActivity().getActivityResultRegistry().register(
+                        "rrn_google_signin_drive",
+                        new ActivityResultContracts.StartActivityForResult(),
+                        this::handleGoogleSignInActivityResult
+                );
+            }
+            if (googleAuthRecoverLauncher == null) {
+                googleAuthRecoverLauncher = getActivity().getActivityResultRegistry().register(
+                        "rrn_google_auth_recover",
+                        new ActivityResultContracts.StartActivityForResult(),
+                        this::handleGoogleAuthRecoverResult
+                );
+            }
+
+            GoogleSignInClient signInClient = buildGoogleSignInClient(activity);
+            // Sign out cached local account selection best-effort so the native Account Picker ALWAYS lets user pick account
+            signInClient.signOut().addOnCompleteListener(activity, t -> {
+                try {
+                    pendingGoogleSignInCall = call;
+                    getBridge().saveCall(call);
+                    googleSignInLauncher.launch(signInClient.getSignInIntent());
+                } catch (Exception launchEx) {
+                    pendingGoogleSignInCall = null;
+                    Log.w(TAG, "GoogleSignIn intent launch failed: " + launchEx.getMessage());
+                    startCustomTabsPkceSignIn(call, activeClientId, "Không thể mở Google Sign-In Native");
+                }
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "startGoogleSignInPrimary exception: " + e.getMessage());
+            startCustomTabsPkceSignIn(call, activeClientId, "Lỗi khởi tạo Google Sign-In Native: " + e.getMessage());
+        }
+    }
+
+    private void handleGoogleSignInActivityResult(ActivityResult result) {
+        PluginCall call = pendingGoogleSignInCall;
+        pendingGoogleSignInCall = null;
+        if (call == null) return;
+
+        Intent data = result.getData();
+        if (data == null) {
+            if (result.getResultCode() == Activity.RESULT_CANCELED) {
+                call.reject("Người dùng đã hủy chọn tài khoản Google (SIGN_IN_CANCELLED).");
+            } else {
+                call.reject("Google Sign-In không trả về dữ liệu xác thực.");
+            }
+            return;
+        }
+
+        try {
+            Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);
+            GoogleSignInAccount account = task.getResult(ApiException.class);
+            if (account == null || account.getAccount() == null) {
+                call.reject("Không đọc được tài khoản Google đã chọn. Vui lòng thử lại.");
+                return;
+            }
+            Log.i(TAG, "GoogleSignIn account selected cleanly; requesting OAuth2 drive.file token via GoogleAuthUtil.");
+            fetchGoogleAuthUtilTokenForAccount(call, account, true);
+        } catch (ApiException apiEx) {
+            int code = apiEx.getStatusCode();
+            Log.w(TAG, "GoogleSignIn ApiException statusCode=" + code
+                    + " pkg=" + getContext().getPackageName()
+                    + " sha1=" + getAppSigningSha1());
+
+            if (code == GoogleSignInStatusCodes.SIGN_IN_CANCELLED || code == CommonStatusCodes.CANCELED) {
+                call.reject("Người dùng đã hủy đăng nhập Google (SIGN_IN_CANCELLED - Mã " + code + ").");
+                return;
+            }
+            if (code == CommonStatusCodes.NETWORK_ERROR) {
+                call.reject("Lỗi mạng khi kết nối Google Sign-In (NETWORK_ERROR - Mã 7). Vui lòng kiểm tra Wifi/4G và thử lại.");
+                return;
+            }
+            if (code == CommonStatusCodes.DEVELOPER_ERROR
+                    || code == CommonStatusCodes.INTERNAL_ERROR
+                    || code == GoogleSignInStatusCodes.SIGN_IN_FAILED) {
+                // Automatic self-healing fallback to Chrome Custom Tabs OAuth 2.0 PKCE (ZERO Client Secret!)
+                String nativeSummary = describeNativeStatusCode(code);
+                Log.w(TAG, "Native GoogleSignIn returned " + nativeSummary + "; auto-falling back to Chrome Custom Tabs PKCE.");
+                startCustomTabsPkceSignIn(call, getActiveClientId(), nativeSummary);
+                return;
+            }
+            call.reject(formatPlayServicesError(apiEx), apiEx);
+        } catch (Exception e) {
+            call.reject("Lỗi xử lý kết quả Google Sign-In: " + e.getMessage(), e);
+        }
+    }
+
+    private void fetchGoogleAuthUtilTokenForAccount(
+            PluginCall call,
+            GoogleSignInAccount account,
+            boolean allowRecovery
+    ) {
+        executor.execute(() -> {
+            try {
+                Account androidAccount = account.getAccount();
+                if (androidAccount == null) {
+                    call.reject("Tài khoản Google không hợp lệ trên thiết bị.");
+                    return;
+                }
+                String scopeStr = "oauth2:" + SCOPE_DRIVE_FILE;
+                String accessToken = GoogleAuthUtil.getToken(getContext(), androidAccount, scopeStr);
+                if (accessToken == null || accessToken.isEmpty()) {
+                    call.reject("Google không trả về Access Token hợp lệ.");
+                    return;
+                }
+                List<String> grantedScopes = Arrays.asList(SCOPE_DRIVE_FILE, SCOPE_PROFILE, SCOPE_EMAIL);
+                completeWithAccessToken(call, accessToken, null, 3600L, "google_signin", grantedScopes, account);
+            } catch (UserRecoverableAuthException recoverable) {
+                Intent recoverIntent = recoverable.getIntent();
+                Activity act = getActivity();
+                if (allowRecovery && recoverIntent != null && act != null && googleAuthRecoverLauncher != null) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            pendingGoogleSignInCall = call;
+                            pendingRecoverAccount = account;
+                            getBridge().saveCall(call);
+                            googleAuthRecoverLauncher.launch(recoverIntent);
+                        } catch (Exception launchEx) {
+                            pendingGoogleSignInCall = null;
+                            pendingRecoverAccount = null;
+                            call.reject("Không thể mở màn hình cấp quyền Google Drive: " + launchEx.getMessage(), launchEx);
+                        }
+                    });
+                } else {
+                    call.reject("Tài khoản cần cấp quyền Google Drive (drive.file). Vui lòng thử đăng nhập lại và chọn Cho phép.");
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "GoogleAuthUtil.getToken failed: " + e.getMessage());
+                if (getActivity() != null) {
+                    getActivity().runOnUiThread(() ->
+                            startCustomTabsPkceSignIn(call, getActiveClientId(), "GoogleAuthUtil thất bại: " + e.getMessage())
+                    );
+                } else {
+                    call.reject("Không thể lấy Access Token Google Drive: " + e.getMessage(), e);
+                }
+            }
+        });
+    }
+
+    private void handleGoogleAuthRecoverResult(ActivityResult result) {
+        PluginCall call = pendingGoogleSignInCall;
+        GoogleSignInAccount account = pendingRecoverAccount;
+        pendingGoogleSignInCall = null;
+        pendingRecoverAccount = null;
+        if (call == null) return;
+
+        if (result.getResultCode() != Activity.RESULT_OK || account == null) {
+            call.reject("Người dùng đã hủy cấp quyền truy cập Google Drive (SIGN_IN_CANCELLED).");
+            return;
+        }
+        fetchGoogleAuthUtilTokenForAccount(call, account, false);
+    }
+
+    private String describeNativeStatusCode(int code) {
+        switch (code) {
+            case CommonStatusCodes.INTERNAL_ERROR:
+                return "INTERNAL_ERROR (Mã 8)";
+            case CommonStatusCodes.DEVELOPER_ERROR:
+                return "DEVELOPER_ERROR (Mã 10 — SHA-1 APK " + getAppSigningSha1() + " chưa khớp Google Cloud Android OAuth Client)";
+            case CommonStatusCodes.NETWORK_ERROR:
+                return "NETWORK_ERROR (Mã 7)";
+            case GoogleSignInStatusCodes.SIGN_IN_CANCELLED:
+            case CommonStatusCodes.CANCELED:
+                return "SIGN_IN_CANCELLED (Mã " + code + ")";
+            case GoogleSignInStatusCodes.SIGN_IN_FAILED:
+                return "SIGN_IN_FAILED (Mã 12500 — Kiểm tra OAuth Consent Screen / Test users / SHA-1)";
+            default:
+                return "Play Services Mã " + code;
+        }
     }
 
     private void startPlayServicesSignIn(PluginCall call) {
@@ -387,7 +632,7 @@ public class RideDriveAuthPlugin extends Plugin {
                     + " sha1=" + getAppSigningSha1());
             if (gmsStatus != ConnectionResult.SUCCESS) {
                 Log.w(TAG, "Google Play Services unavailable (code=" + gmsStatus + "), switching to Chrome Custom Tabs PKCE.");
-                startCustomTabsPkceSignIn(call, getActiveClientId());
+                startCustomTabsPkceSignIn(call, getActiveClientId(), "Google Play Services không khả dụng (Mã " + gmsStatus + ")");
                 return;
             }
             if (playAuthLauncher == null) {
@@ -553,7 +798,7 @@ public class RideDriveAuthPlugin extends Plugin {
                 + " [Package: " + pkg + " | SHA-1: " + sha1 + "]";
     }
 
-    private void startCustomTabsPkceSignIn(PluginCall call, String clientId) {
+    private void startCustomTabsPkceSignIn(PluginCall call, String clientId, String fallbackReason) {
         try {
             SecureRandom sr = new SecureRandom();
             byte[] verifierBytes = new byte[32];
@@ -575,6 +820,7 @@ public class RideDriveAuthPlugin extends Plugin {
             pendingPkceClientId = clientId;
             pendingPkceRedirectUri = redirectUri;
             pendingPkceState = state;
+            pendingPkceFallbackReason = fallbackReason;
             pkceLaunchedAtMs = System.currentTimeMillis();
             // Persist ephemeral PKCE parameters briefly so low-RAM Android Activity recreation still succeeds
             prefs().edit()
@@ -621,6 +867,7 @@ public class RideDriveAuthPlugin extends Plugin {
         pendingPkceClientId = null;
         pendingPkceRedirectUri = null;
         pendingPkceState = null;
+        pendingPkceFallbackReason = null;
         pkceLaunchedAtMs = 0L;
         prefs().edit()
                 .remove(KEY_PKCE_VERIFIER)
@@ -838,6 +1085,11 @@ public class RideDriveAuthPlugin extends Plugin {
                     if (refreshed != null && !refreshed.isEmpty()) {
                         return refreshed;
                     }
+                } else if ("google_signin".equals(method)) {
+                    String refreshed = refreshGoogleSignInTokenSilently(cachedToken, forceRefresh);
+                    if (refreshed != null && !refreshed.isEmpty()) {
+                        return refreshed;
+                    }
                 } else if ("play_services".equals(method)) {
                     String refreshed = refreshPlayServicesTokenSilently();
                     if (refreshed != null && !refreshed.isEmpty()) {
@@ -848,6 +1100,33 @@ public class RideDriveAuthPlugin extends Plugin {
             }
             return null;
         }
+    }
+
+    private String refreshGoogleSignInTokenSilently(String oldToken, boolean forceRefresh) {
+        try {
+            String userJson = decryptFromPrefs(KEY_ENC_USER);
+            String savedEmail = null;
+            if (userJson != null && !userJson.isEmpty()) {
+                savedEmail = new JSONObject(userJson).optString("email", "");
+            }
+            if (savedEmail == null || !savedEmail.contains("@")) return null;
+            if (forceRefresh && oldToken != null && !oldToken.isEmpty()) {
+                try {
+                    GoogleAuthUtil.clearToken(getContext(), oldToken);
+                } catch (Exception ignored) {
+                }
+            }
+            Account account = new Account(savedEmail.trim(), "com.google");
+            String freshToken = GoogleAuthUtil.getToken(getContext(), account, "oauth2:" + SCOPE_DRIVE_FILE);
+            if (freshToken != null && !freshToken.isEmpty()) {
+                long expiresAt = System.currentTimeMillis() + 3500L * 1000L;
+                encryptToPrefs(KEY_ENC_TOKEN, freshToken);
+                prefs().edit().putLong(KEY_TOKEN_EXPIRY, expiresAt).apply();
+                return freshToken;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     private String refreshPlayServicesTokenSilently() {
@@ -988,6 +1267,20 @@ public class RideDriveAuthPlugin extends Plugin {
     public void signOut(PluginCall call) {
         executor.execute(() -> {
             synchronized (tokenLock) {
+                try {
+                    String oldToken = decryptFromPrefs(KEY_ENC_TOKEN);
+                    if (oldToken != null && !oldToken.isEmpty()) {
+                        try {
+                            GoogleAuthUtil.clearToken(getContext(), oldToken);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                try {
+                    Tasks.await(buildGoogleSignInClient(getContext()).signOut(), 5, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
                 revokeTokenBestEffort(KEY_ENC_REFRESH_TOKEN);
                 revokeTokenBestEffort(KEY_ENC_TOKEN);
                 prefs().edit()

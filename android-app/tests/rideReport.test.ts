@@ -674,8 +674,8 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
       'utf8'
     );
     expect(gradle).toContain('applicationId "com.sungroup.ridereportnotes"');
-    expect(gradle).toContain('versionCode 20601');
-    expect(gradle).toContain('versionName "2.6.1"');
+    expect(gradle).toContain('versionCode 20602');
+    expect(gradle).toContain('versionName "2.6.2"');
   });
 
   it('ANDROID AUTO UPDATE: ignores Windows-only releases, verifies official GitHub APK + SHA-256 & anti-downgrade', () => {
@@ -769,7 +769,19 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
       '8A:F8:D3:C2:92:A6:BA:3D:5C:B4:E1:D2:F3:4A:9B:BD:1D:5B:67:E6'
     );
     expect(JSON.stringify(GOOGLE_OAUTH_CONFIG)).not.toContain('GOCSPX-');
-    expect(compareSemVer('2.6.1', '2.6.0')).toBe(1);
+    expect(compareSemVer('2.6.2', '2.6.1')).toBe(1);
+
+    const driveJava = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../android/app/src/main/java/com/sungroup/ridereportnotes/plugins/RideDriveAuthPlugin.java'
+      ),
+      'utf8'
+    );
+    expect(driveJava).toContain('GoogleAuthUtil.getToken');
+    expect(driveJava).toContain('GoogleSignIn.getClient');
+    expect(driveJava).toContain('GoogleSignInStatusCodes.SIGN_IN_CANCELLED');
+    expect(driveJava).not.toContain('client_secret');
 
     const manifest = fs.readFileSync(
       path.resolve(__dirname, '../android/app/src/main/AndroidManifest.xml'),

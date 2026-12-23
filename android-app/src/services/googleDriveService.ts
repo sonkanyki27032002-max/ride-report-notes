@@ -39,7 +39,7 @@ import type {
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 
-export type AndroidOAuthMethod = 'play_services' | 'custom_tabs_pkce';
+export type AndroidOAuthMethod = 'google_signin' | 'play_services' | 'custom_tabs_pkce';
 
 export interface DesktopOAuthBridge {
   getStatus: (silentRefresh?: boolean) => Promise<{
@@ -507,7 +507,7 @@ export async function signInGoogleDrive(opts?: {
     if (!online) {
       throw new Error('Không có kết nối Internet. Vui lòng bật Wifi hoặc 4G để đăng nhập Google Drive.');
     }
-    const method = opts?.method || 'play_services';
+    const method = opts?.method || 'google_signin';
     const clientId = opts?.clientId?.trim() || undefined;
     const res = await RideDriveAuth.signIn({ method, clientId });
     const verification = await verifyDriveConnection();

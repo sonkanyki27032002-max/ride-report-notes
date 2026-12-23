@@ -181,7 +181,7 @@ export interface RideDriveAuthPlugin {
     hasSavedSession: boolean;
     tokenExpired: boolean;
     needsReauth: boolean;
-    authMethod: 'play_services' | 'custom_tabs_pkce' | null;
+    authMethod: 'google_signin' | 'play_services' | 'custom_tabs_pkce' | null;
     user: GoogleDriveUser | null;
     clientId: string;
     defaultClientId: string;
@@ -192,12 +192,12 @@ export interface RideDriveAuthPlugin {
     grantedScopes: string[];
   }>;
   signIn(opts?: {
-    method?: 'play_services' | 'custom_tabs_pkce';
+    method?: 'google_signin' | 'play_services' | 'custom_tabs_pkce';
     clientId?: string;
   }): Promise<{
     isConnected: boolean;
     user: GoogleDriveUser;
-    method: 'play_services' | 'custom_tabs_pkce';
+    method: 'google_signin' | 'play_services' | 'custom_tabs_pkce';
     expiresAt: number;
     grantedScopes: string[];
   }>;

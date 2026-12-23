@@ -440,7 +440,7 @@ export const SettingsScreen: React.FC<Props> = ({
   };
 
   // --- GOOGLE DRIVE ---
-  const handleConnectDrive = async (method: AndroidOAuthMethod = 'play_services') => {
+  const handleConnectDrive = async (method: AndroidOAuthMethod = 'google_signin') => {
     if (isBusy) return;
     setIsBusy(true);
     setOauthError(null);
@@ -492,7 +492,7 @@ export const SettingsScreen: React.FC<Props> = ({
       );
       await refreshAll();
       if (alsoSignIn && res.hasLocalClientSecret) {
-        await handleConnectDrive('play_services');
+        await handleConnectDrive('google_signin');
       }
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Không thể lưu Client Secret.', 'error');
@@ -1435,7 +1435,7 @@ export const SettingsScreen: React.FC<Props> = ({
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => handleConnectDrive('play_services')}
+                        onClick={() => handleConnectDrive('google_signin')}
                         className="min-h-[44px] px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-sm"
                       >
                         <Cloud className="w-4 h-4" />
