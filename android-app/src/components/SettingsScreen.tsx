@@ -38,8 +38,10 @@ import {
   confirmAndRestoreDriveBackup,
   downloadAndInspectDriveBackup,
   downloadCloudReportFile,
+  getDesktopAutoBackupBridge,
   getDriveAuthDiagnostics,
   getGoogleDriveState,
+  isDesktopElectron,
   listDriveBackups,
   listDriveCloudReports,
   preloadWebGoogleIdentityServices,
@@ -49,6 +51,7 @@ import {
   signOutGoogleDrive,
   verifyDriveConnection,
   type AndroidOAuthMethod,
+  type DesktopAutoBackupState,
   type DriveAuthDiagnostics,
   type DriveConnectionCheckResult,
 } from '../services/googleDriveService';
@@ -121,6 +124,9 @@ export const SettingsScreen: React.FC<Props> = ({
   const [pcStatus, setPcStatus] = useState<PcBackupStatus | null>(null);
   const [pcVersions, setPcVersions] = useState<PcBackupVersionItem[]>([]);
   const [legacyDbs, setLegacyDbs] = useState<LegacyDbDiscovery[]>([]);
+  const [desktopAutoBackupState, setDesktopAutoBackupState] =
+    useState<DesktopAutoBackupState | null>(null);
+  const desktopElectron = isDesktopElectron();
 
   const [driveBackups, setDriveBackups] = useState<DriveBackupItem[]>([]);
   const [cloudReports, setCloudReports] = useState<CloudReportSummary[]>([]);
@@ -178,7 +184,23 @@ export const SettingsScreen: React.FC<Props> = ({
     refreshAll().catch(() => {});
     const onPcUpdated = () => refreshAll().catch(() => {});
     window.addEventListener('rrn_pc_backup_updated', onPcUpdated);
-    return () => window.removeEventListener('rrn_pc_backup_updated', onPcUpdated);
+
+    const abBridge = getDesktopAutoBackupBridge();
+    let unsubAb: (() => void) | null = null;
+    if (abBridge) {
+      abBridge.getState().then(setDesktopAutoBackupState).catch(() => {});
+      unsubAb = abBridge.onState((st) => {
+        setDesktopAutoBackupState(st);
+        if (st.status === 'backed_up') {
+          refreshAll().catch(() => {});
+        }
+      });
+    }
+
+    return () => {
+      window.removeEventListener('rrn_pc_backup_updated', onPcUpdated);
+      unsubAb?.();
+    };
   }, []);
 
   const copyText = (val: string, label: string) => {
@@ -604,7 +626,12 @@ export const SettingsScreen: React.FC<Props> = ({
     <div className="min-h-screen bg-app screen-safe-bottom">
       <PageHeader
         title={t.settingsTitle}
-        subtitle={`Ride Report Notes v${APP_VERSION} • ${caps.platformLabel}`}
+        subtitle={`Ride Report Notes v${
+          (desktopElectron &&
+            (window as unknown as { rideDesktop?: { appVersion?: string } }).rideDesktop
+              ?.appVersion) ||
+          APP_VERSION
+        } • ${desktopElectron ? 'Windows Desktop (Electron)' : caps.platformLabel}`}
         right={
           <button
             type="button"
@@ -1086,6 +1113,82 @@ export const SettingsScreen: React.FC<Props> = ({
                     )}
                   </div>
 
+                  {/* Desktop Google Drive Auto Backup Control (always visible on Windows Desktop) */}
+                  {desktopElectron && desktopAutoBackupState && (
+                    <div className="rounded-2xl p-4 bg-surface-subtle border border-subtle space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2.5 text-xs sm:text-sm font-extrabold text-primary cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={desktopAutoBackupState.enabled}
+                            onChange={async (e) => {
+                              const ab = getDesktopAutoBackupBridge();
+                              if (!ab) return;
+                              const next = await ab.setEnabled(e.target.checked);
+                              setDesktopAutoBackupState(next);
+                              showToast(
+                                next.enabled
+                                  ? 'Đã bật Tự động sao lưu Google Drive (sau 2 phút ngưng sửa • kiểm tra mỗi 5 phút).'
+                                  : 'Đã tắt Tự động sao lưu Google Drive.',
+                                'info'
+                              );
+                            }}
+                            className="w-4 h-4 accent-emerald-600 rounded"
+                          />
+                          <span>Tự động sao lưu Google Drive (Auto Backup)</span>
+                        </label>
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border ${
+                            desktopAutoBackupState.status === 'backed_up'
+                              ? 'bg-[var(--rrn-success-bg)] border-[var(--rrn-success-border)] text-[var(--rrn-success-text)]'
+                              : desktopAutoBackupState.status === 'backing_up'
+                              ? 'bg-[var(--rrn-info-bg)] border-[var(--rrn-info-border)] text-[var(--rrn-info-text)]'
+                              : desktopAutoBackupState.status === 'waiting_network' ||
+                                desktopAutoBackupState.status === 'needs_reauth'
+                              ? 'bg-[var(--rrn-p2-bg)] border-[var(--rrn-p2-border)] text-[var(--rrn-p2-text)]'
+                              : desktopAutoBackupState.status === 'failed'
+                              ? 'bg-[var(--rrn-danger-bg)] border-[var(--rrn-danger-border)] text-[var(--rrn-danger-text)]'
+                              : 'bg-surface border-subtle text-secondary'
+                          }`}
+                        >
+                          {desktopAutoBackupState.statusLabel}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+                        <span>
+                          {desktopAutoBackupState.lastBackupAt
+                            ? `Sao lưu gần nhất: ${new Date(desktopAutoBackupState.lastBackupAt).toLocaleString('vi-VN')} (${desktopAutoBackupState.lastBackupFileName || ''})`
+                            : 'Tự sao lưu sau 2 phút ngưng chỉnh sửa • kiểm tra định kỳ mỗi 5 phút • không ghi đè bản cũ.'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isBusy || desktopAutoBackupState.status === 'backing_up'}
+                          onClick={async () => {
+                            const ab = getDesktopAutoBackupBridge();
+                            if (!ab) return;
+                            const res = await ab.runNow();
+                            setDesktopAutoBackupState(res.state);
+                            showToast(
+                              res.ok
+                                ? 'Đã sao lưu & xác minh toàn vẹn trên Google Drive.'
+                                : res.error || res.state.lastError || 'Sao lưu Drive thất bại.',
+                              res.ok ? 'success' : 'error'
+                            );
+                            await refreshAll();
+                          }}
+                          className="min-h-[34px] px-3 rounded-lg bg-surface border border-strong text-primary font-bold hover:bg-surface-subtle"
+                        >
+                          Sao Lưu Drive Ngay
+                        </button>
+                      </div>
+                      {desktopAutoBackupState.lastError && (
+                        <div className="text-[11px] font-semibold text-[var(--rrn-danger-text)]">
+                          ⚠️ {desktopAutoBackupState.lastError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {driveState?.isConnected && (
                     <div className="space-y-4">
                       {/* Connected Account Card */}
@@ -1552,7 +1655,13 @@ export const SettingsScreen: React.FC<Props> = ({
                       <span className="font-bold text-primary break-all">{authDiag.clientId}</span>
                     </div>
                     <div className="flex flex-col sm:flex-row sm:justify-between gap-1">
-                      <span className="text-muted">{nativeAndroid ? 'Redirect URI:' : 'Authorized Origin:'}</span>
+                      <span className="text-muted">
+                        {nativeAndroid
+                          ? 'Redirect URI:'
+                          : desktopElectron
+                          ? 'Loopback Redirect:'
+                          : 'Authorized Origin:'}
+                      </span>
                       <span className="font-bold text-primary break-all">
                         {authDiag.redirectUri}
                       </span>
@@ -1564,6 +1673,8 @@ export const SettingsScreen: React.FC<Props> = ({
                   <label className="text-xs font-bold text-secondary block">
                     {nativeAndroid
                       ? 'Tùy chỉnh Android OAuth Client ID (chỉ thay đổi khi đổi keystore Release)'
+                      : desktopElectron
+                      ? 'Google OAuth 2.0 Desktop Client ID (PKCE + Loopback — KHÔNG nhập Client Secret)'
                       : 'Tùy chỉnh Web OAuth Client ID (để trống để dùng Client ID mặc định)'}
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2">

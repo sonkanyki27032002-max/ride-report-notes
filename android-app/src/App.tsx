@@ -21,8 +21,13 @@ import { ToastProvider, useToast } from './components/ui/ToastContext';
 import { LanguageProvider } from './i18n/LanguageContext';
 import { isNativeAndroid } from './native/plugins';
 import { getPlatformCapabilities } from './platform/capabilities';
+import { buildPortableV3BackupZipBytes } from './services/backupService';
 import { exportReportExcel } from './services/exportService';
-import { preloadWebGoogleIdentityServices } from './services/googleDriveService';
+import {
+  getDesktopAutoBackupBridge,
+  preloadWebGoogleIdentityServices,
+} from './services/googleDriveService';
+import { uint8ToBase64 } from './utils/fileUtils';
 import {
   scanLegacyBrowserDatabases,
   type LegacyDbDiscovery,
@@ -116,6 +121,18 @@ function RideReportAppInner() {
       setAreas(ars);
       setFindings(fnds);
       setUnclassifiedPhotos(uncls);
+
+      // Notify Desktop Auto Backup engine of deterministic saved-data fingerprint (never unsaved drafts)
+      const desktopAutoBackup = getDesktopAutoBackupBridge();
+      if (desktopAutoBackup && (reps.length > 0 || fnds.length > 0 || uncls.length > 0)) {
+        const fp = [
+          `r:${reps.length}:${reps.map((r) => `${r.id}@${r.updatedAt}`).join(',')}`,
+          `a:${ars.length}:${ars.map((a) => `${a.id}@${a.updatedAt || a.createdAt}`).join(',')}`,
+          `f:${fnds.length}:${fnds.map((f) => `${f.id}@${f.updatedAt || f.createdTime}`).join(',')}`,
+          `u:${uncls.length}:${uncls.map((p) => `${p.id}@${p.updatedAt || p.capturedAt}`).join(',')}`,
+        ].join('|');
+        desktopAutoBackup.notifyDataChanged({ fingerprint: fp }).catch(() => {});
+      }
     } catch (err: unknown) {
       console.error('Error reloading database:', err);
       setDbError(err instanceof Error ? err.message : 'Lỗi đọc cơ sở dữ liệu.');
@@ -153,13 +170,37 @@ function RideReportAppInner() {
       };
     } else {
       setIsOnline(navigator.onLine);
-      const onOn = () => setIsOnline(true);
+      const onOn = () => {
+        setIsOnline(true);
+        getDesktopAutoBackupBridge()?.notifyOnline().catch(() => {});
+      };
       const onOff = () => setIsOnline(false);
       window.addEventListener('online', onOn);
       window.addEventListener('offline', onOff);
+
+      const desktopAutoBackup = getDesktopAutoBackupBridge();
+      const unsubBuild = desktopAutoBackup
+        ? desktopAutoBackup.onBuildArchiveRequest(async (reqId) => {
+            try {
+              const built = await buildPortableV3BackupZipBytes();
+              desktopAutoBackup.sendArchiveResponse(reqId, {
+                base64Zip: uint8ToBase64(built.bytes),
+                reportsCount: built.stats.reportsCount,
+                findingsCount: built.stats.findingsCount,
+                photosCount: built.stats.photosCount,
+              });
+            } catch (err: unknown) {
+              desktopAutoBackup.sendArchiveResponse(reqId, {
+                error: err instanceof Error ? err.message : 'Lỗi đóng gói ZIP sao lưu.',
+              });
+            }
+          })
+        : null;
+
       return () => {
         window.removeEventListener('online', onOn);
         window.removeEventListener('offline', onOff);
+        unsubBuild?.();
       };
     }
   }, [reloadAll]);

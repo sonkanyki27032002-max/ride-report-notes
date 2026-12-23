@@ -41,13 +41,94 @@ const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 
 export type AndroidOAuthMethod = 'play_services' | 'custom_tabs_pkce';
 
+export interface DesktopOAuthBridge {
+  getStatus: (silentRefresh?: boolean) => Promise<{
+    platform: 'windows-desktop';
+    isConnected: boolean;
+    hasSavedSession: boolean;
+    hasRefreshToken: boolean;
+    tokenExpired: boolean;
+    needsReauth: boolean;
+    authMethod: 'desktop_pkce_loopback' | null;
+    user: GoogleDriveUser | null;
+    clientId: string;
+    defaultClientId: string;
+    redirectUri: string;
+    expiresAt: number;
+    grantedScopes: string[];
+    configured: boolean;
+    encryptedStorage: string;
+  }>;
+  signIn: (opts?: { clientId?: string }) => Promise<{
+    user: GoogleDriveUser;
+    method: 'desktop_pkce_loopback';
+    expiresAt: number;
+    hasRefreshToken: boolean;
+  }>;
+  signOut: () => Promise<{ ok: boolean }>;
+  getAccessToken: (opts?: { forceRefresh?: boolean }) => Promise<string>;
+  setClientId: (clientId: string) => Promise<{ clientId: string; redirectUri: string }>;
+}
+
+export interface DesktopAutoBackupState {
+  enabled: boolean;
+  status: 'saved_local' | 'backing_up' | 'backed_up' | 'waiting_network' | 'failed' | 'needs_reauth';
+  statusLabel: string;
+  pendingBackup: boolean;
+  lastDataChangedAt: number | null;
+  lastBackupAt: string | null;
+  lastBackupFileName: string | null;
+  lastBackupSha256: string | null;
+  lastError: string | null;
+  deviceTag: string;
+}
+
+export interface DesktopAutoBackupBridge {
+  getState: () => Promise<DesktopAutoBackupState>;
+  setEnabled: (enabled: boolean) => Promise<DesktopAutoBackupState>;
+  notifyDataChanged: (payload?: { fingerprint?: string }) => Promise<DesktopAutoBackupState>;
+  notifyOnline: () => Promise<DesktopAutoBackupState>;
+  runNow: () => Promise<{ ok: boolean; error?: string; state: DesktopAutoBackupState }>;
+  onState: (cb: (state: DesktopAutoBackupState) => void) => () => void;
+  onBuildArchiveRequest: (cb: (reqId: string) => void) => () => void;
+  sendArchiveResponse: (
+    reqId: string,
+    payload: {
+      base64Zip?: string;
+      fingerprint?: string;
+      reportsCount?: number;
+      findingsCount?: number;
+      photosCount?: number;
+      error?: string;
+    }
+  ) => void;
+}
+
+export function getDesktopOAuthBridge(): DesktopOAuthBridge | null {
+  if (typeof window === 'undefined') return null;
+  return (window as unknown as { rideDesktop?: { oauth?: DesktopOAuthBridge } }).rideDesktop?.oauth || null;
+}
+
+export function getDesktopAutoBackupBridge(): DesktopAutoBackupBridge | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    (window as unknown as { rideDesktop?: { autoBackup?: DesktopAutoBackupBridge } }).rideDesktop
+      ?.autoBackup || null
+  );
+}
+
+export function isDesktopElectron(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean((window as unknown as { rideDesktop?: { isDesktopElectron?: boolean } }).rideDesktop?.isDesktopElectron);
+}
+
 export interface DriveAuthDiagnostics {
-  platform: 'android' | 'web';
+  platform: 'android' | 'web' | 'windows-desktop';
   isConnected: boolean;
   hasSavedSession: boolean;
   tokenExpired: boolean;
   needsReauth: boolean;
-  authMethod: AndroidOAuthMethod | 'web_gis' | null;
+  authMethod: AndroidOAuthMethod | 'web_gis' | 'desktop_pkce_loopback' | null;
   user: GoogleDriveUser | null;
   clientId: string;
   defaultClientId: string;
@@ -62,7 +143,7 @@ export interface DriveAuthDiagnostics {
 
 export interface DriveConnectionCheckResult {
   ok: boolean;
-  platform: 'android' | 'web';
+  platform: 'android' | 'web' | 'windows-desktop';
   authMethod: string;
   clientId: string;
   apiEnabled: boolean;
@@ -119,7 +200,7 @@ function writeWebSession(session: WebMemoryAuthSession | null): void {
 }
 
 function detectWebOriginWarning(): string | null {
-  if (typeof window === 'undefined' || isNativeAndroid()) return null;
+  if (typeof window === 'undefined' || isNativeAndroid() || isDesktopElectron()) return null;
   const { protocol, hostname, origin } = window.location;
   if (protocol === 'file:') {
     return 'Google Sign-In không hoạt động trên file://. Vui lòng mở ứng dụng qua http://localhost:4173 hoặc HTTPS.';
@@ -155,7 +236,7 @@ interface GoogleGisWindow {
 }
 
 export function preloadWebGoogleIdentityServices(): void {
-  if (isNativeAndroid() || typeof window === 'undefined') return;
+  if (isNativeAndroid() || isDesktopElectron() || typeof window === 'undefined') return;
   loadGoogleIdentityServicesOnWeb().catch(() => {});
 }
 
@@ -225,6 +306,30 @@ export async function isDeviceOnline(): Promise<boolean> {
 }
 
 export async function getDriveAuthDiagnostics(silentRefresh = true): Promise<DriveAuthDiagnostics> {
+  const desktopOAuth = getDesktopOAuthBridge();
+  if (desktopOAuth) {
+    const st = await desktopOAuth.getStatus(silentRefresh);
+    return {
+      platform: 'windows-desktop',
+      isConnected: st.isConnected,
+      hasSavedSession: st.hasSavedSession,
+      tokenExpired: st.tokenExpired,
+      needsReauth: st.needsReauth,
+      authMethod: st.authMethod,
+      user: st.user,
+      clientId: st.clientId,
+      defaultClientId: st.defaultClientId,
+      redirectUri: st.redirectUri,
+      appSha1: st.encryptedStorage || 'Windows DPAPI (safeStorage)',
+      packageName: 'com.sungroup.ridereportnotes.desktop',
+      expiresAt: st.expiresAt,
+      grantedScopes: st.grantedScopes || [],
+      originWarning: !st.configured
+        ? 'Chưa nhập Google OAuth Desktop Client ID. Vào Cài đặt → Nâng Cao (OAuth) để nhập Desktop Client ID (không cần Client Secret) rồi bấm Đăng nhập Google.'
+        : null,
+    };
+  }
+
   if (isNativeAndroid()) {
     const st = await RideDriveAuth.getAuthStatus({ silentRefresh });
     const runtimeSha1 = (st.appSha1 || '').toUpperCase();
@@ -325,6 +430,12 @@ export async function setDriveCustomClientId(clientId: string): Promise<{
   redirectUri: string;
 }> {
   const trimmed = clientId.trim();
+  const desktopOAuth = getDesktopOAuthBridge();
+  if (desktopOAuth) {
+    const res = await desktopOAuth.setClientId(trimmed);
+    await setAppSetting('gdrive_custom_client_id', res.clientId);
+    return res;
+  }
   if (isNativeAndroid()) {
     const res = await RideDriveAuth.setCustomClientId({ clientId: trimmed });
     await setAppSetting('gdrive_custom_client_id', res.clientId);
@@ -343,9 +454,24 @@ export async function signInGoogleDrive(opts?: {
   clientId?: string;
 }): Promise<{
   user: GoogleDriveUser;
-  method: AndroidOAuthMethod | 'web_gis';
+  method: AndroidOAuthMethod | 'web_gis' | 'desktop_pkce_loopback';
   verification: DriveConnectionCheckResult;
 }> {
+  const desktopOAuth = getDesktopOAuthBridge();
+  if (desktopOAuth) {
+    const online = await isDeviceOnline();
+    if (!online) {
+      throw new Error('Không có kết nối Internet. Vui lòng bật mạng để đăng nhập Google Drive.');
+    }
+    const res = await desktopOAuth.signIn({ clientId: opts?.clientId?.trim() || undefined });
+    const verification = await verifyDriveConnection();
+    return {
+      user: res.user,
+      method: res.method,
+      verification,
+    };
+  }
+
   if (isNativeAndroid()) {
     const online = await isDeviceOnline();
     if (!online) {
@@ -473,7 +599,10 @@ export async function signInGoogleDrive(opts?: {
 }
 
 export async function signOutGoogleDrive(): Promise<void> {
-  if (isNativeAndroid()) {
+  const desktopOAuth = getDesktopOAuthBridge();
+  if (desktopOAuth) {
+    await desktopOAuth.signOut();
+  } else if (isNativeAndroid()) {
     await RideDriveAuth.signOut();
   } else {
     const current = readWebSession();
@@ -494,6 +623,15 @@ async function requireValidAccessToken(forceRefresh = false): Promise<string> {
   const online = await isDeviceOnline();
   if (!online) {
     throw new Error('Mất kết nối Internet. Dữ liệu trên thiết bị vẫn được giữ nguyên an toàn.');
+  }
+
+  const desktopOAuth = getDesktopOAuthBridge();
+  if (desktopOAuth) {
+    const token = await desktopOAuth.getAccessToken({ forceRefresh });
+    if (!token) {
+      throw new Error('Phiên đăng nhập Google Drive Desktop đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+    return token;
   }
 
   if (isNativeAndroid()) {
@@ -546,13 +684,13 @@ async function driveFetchWithAutoRefresh(
 
   const res = await fetchWithTimeout(url, { ...init, headers }, timeoutMs);
   if (res.status === 401) {
-    if (allowRetry401 && isNativeAndroid()) {
+    if (allowRetry401 && (isNativeAndroid() || isDesktopElectron())) {
       const refreshed = await requireValidAccessToken(true);
       const retryHeaders = new Headers(init.headers || {});
       retryHeaders.set('Authorization', `Bearer ${refreshed}`);
       return fetchWithTimeout(url, { ...init, headers: retryHeaders }, timeoutMs);
     }
-    if (!isNativeAndroid()) {
+    if (!isNativeAndroid() && !isDesktopElectron()) {
       writeWebSession(null);
     }
   }
@@ -585,10 +723,20 @@ function decodeDriveApiError(status: number, rawBody: string): string {
  * Verifies Google Drive API enablement, granted OAuth scopes, and Ride Inspection Notes folder access.
  */
 export async function verifyDriveConnection(): Promise<DriveConnectionCheckResult> {
-  const platform: 'android' | 'web' = isNativeAndroid() ? 'android' : 'web';
+  const platform: 'android' | 'web' | 'windows-desktop' = isDesktopElectron()
+    ? 'windows-desktop'
+    : isNativeAndroid()
+    ? 'android'
+    : 'web';
   const diag = await getDriveAuthDiagnostics(true);
   const clientId = diag.clientId || getPlatformOAuthClientId();
-  const authMethod = diag.authMethod || (platform === 'android' ? 'play_services' : 'web_gis');
+  const authMethod =
+    diag.authMethod ||
+    (platform === 'windows-desktop'
+      ? 'desktop_pkce_loopback'
+      : platform === 'android'
+      ? 'play_services'
+      : 'web_gis');
 
   const online = await isDeviceOnline();
   if (!online) {

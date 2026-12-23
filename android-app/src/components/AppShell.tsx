@@ -128,7 +128,11 @@ export function AppShell({
                   {t.appName}
                 </div>
                 <div className="text-[11px] font-medium text-muted truncate">
-                  S.H.E Technical • v{APP_VERSION}
+                  S.H.E Technical • v
+                  {(typeof window !== 'undefined' &&
+                    (window as unknown as { rideDesktop?: { appVersion?: string } }).rideDesktop
+                      ?.appVersion) ||
+                    APP_VERSION}
                 </div>
               </div>
             )}

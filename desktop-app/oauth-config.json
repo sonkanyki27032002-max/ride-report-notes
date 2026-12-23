@@ -1,0 +1,11 @@
+{
+  "desktopClientId": "",
+  "scopes": [
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/userinfo.profile",
+    "https://www.googleapis.com/auth/userinfo.email"
+  ],
+  "loopbackHost": "127.0.0.1",
+  "loopbackCallbackPath": "/oauth2/callback",
+  "notes": "Set desktopClientId to your Google Cloud OAuth 2.0 Client ID (Desktop App / PKCE public client) or enter it directly inside Settings -> Nâng Cao (OAuth). NEVER embed any Client Secret (GOCSPX-*) in this file or in the application."
+}

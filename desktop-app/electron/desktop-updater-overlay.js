@@ -415,6 +415,8 @@
         'w-full min-h-[46px] px-3.5 rounded-2xl text-sm font-bold flex items-center gap-3 transition-colors text-secondary hover:text-primary hover:bg-surface-subtle border border-transparent';
       btn.innerHTML = `<span>🔄</span><span class="truncate">Cập nhật phần mềm</span>`;
       btn.onclick = () => openSoftwareUpdatePanel();
+      nav.appendChild(btn);
+    }
     // Also add pill button on narrow/responsive Settings tab strip (<1024px)
     const mobileTabStrips = Array.from(document.querySelectorAll('header div')).filter(
       (d) => d.children.length >= 4 && (d.textContent || '').includes('Nâng Cao (OAuth)')

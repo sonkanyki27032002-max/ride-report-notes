@@ -10,12 +10,15 @@ files:
   - electron/**/*
   - renderer-dist/**/*
   - update-config.json
+  - oauth-config.json
   - package.json
   - node_modules/**/*
 
 extraResources:
   - from: update-config.json
     to: update-config.json
+  - from: oauth-config.json
+    to: oauth-config.json
 
 win:
   target:
