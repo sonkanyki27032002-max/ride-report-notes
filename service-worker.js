@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ride-report-notes-v14';
+const CACHE_NAME = 'ride-report-notes-v230';
 
 const ASSETS_TO_CACHE = [
   './',
