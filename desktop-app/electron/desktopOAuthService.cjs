@@ -322,6 +322,7 @@ class DesktopOAuthService {
       throw new Error('Client Secret không hợp lệ (quá ngắn).');
     }
     this.writeDpapiFile(this.clientSecretFilePath, {
+      clientId: this.getActiveClientId(),
       clientSecret: trimmed,
       savedAt: Date.now(),
     });
@@ -333,9 +334,15 @@ class DesktopOAuthService {
 
   getLocalDpapiClientSecret() {
     const data = this.readDpapiFile(this.clientSecretFilePath);
-    return typeof data?.clientSecret === 'string' && data.clientSecret.trim()
-      ? data.clientSecret.trim()
-      : '';
+    if (!data || typeof data.clientSecret !== 'string' || !data.clientSecret.trim()) {
+      return '';
+    }
+    // Seamless OAuth Client rotation: ignore local secret saved for a different (retired) Client ID
+    const activeId = this.getActiveClientId();
+    if (data.clientId && activeId && data.clientId !== activeId) {
+      return '';
+    }
+    return data.clientSecret.trim();
   }
 
   hasLocalDpapiClientSecret() {
@@ -343,13 +350,18 @@ class DesktopOAuthService {
   }
 
   hasBuiltInInstalledAppConfig() {
-    return Boolean(this.builtInRuntime);
+    if (!this.builtInRuntime) return false;
+    const activeId = this.getActiveClientId();
+    if (this.builtInRuntime.clientId && activeId && this.builtInRuntime.clientId !== activeId) {
+      return false;
+    }
+    return true;
   }
 
   resolveTokenExchangeSecret() {
     const local = this.getLocalDpapiClientSecret();
     if (local) return { secret: local, source: 'pkce_dpapi_secret' };
-    if (this.builtInRuntime) {
+    if (this.hasBuiltInInstalledAppConfig()) {
       const builtIn = String(this.builtInRuntime.resolveSecret() || '').trim();
       if (builtIn) return { secret: builtIn, source: 'pkce_installed_app' };
     }
@@ -429,7 +441,16 @@ class DesktopOAuthService {
     if (!this.session) {
       this.session = this.loadEncryptedSessionFromDisk();
     }
-    if (silentRefresh && this.session && this.isAccessTokenExpired() && this.session.refreshToken) {
+    const clientId = this.getActiveClientId();
+    // Seamless future OAuth Client rotation: if app upgraded to a new Client ID, require clean re-auth without touching any user data
+    const clientRotated = Boolean(this.session?.clientId && clientId && this.session.clientId !== clientId);
+    if (clientRotated) {
+      this.logInfo('Detected OAuth Client ID rotation; prompting clean re-sign-in (100% user data preserved)');
+      this.lastError =
+        'Ứng dụng đã nâng cấp sang Google OAuth Client mới — vui lòng bấm Đăng nhập Google lại (100% dữ liệu báo cáo & ảnh được giữ nguyên).';
+      this.lastErrorCode = 'client_rotated';
+    }
+    if (!clientRotated && silentRefresh && this.session && this.isAccessTokenExpired() && this.session.refreshToken) {
       try {
         await this.refreshAccessToken();
       } catch {
@@ -437,14 +458,13 @@ class DesktopOAuthService {
       }
     }
 
-    const clientId = this.getActiveClientId();
     const hasLocalClientSecret = this.hasLocalDpapiClientSecret();
     const hasBuiltInInstalledAppConfig = this.hasBuiltInInstalledAppConfig();
     const tokenExchangeProxyUrl = this.getTokenExchangeProxyUrl();
     const hasSavedSession = Boolean(this.session);
-    const tokenExpired = this.isAccessTokenExpired();
-    const isConnected = Boolean(this.session && !tokenExpired);
-    const needsReauth = Boolean(hasSavedSession && tokenExpired);
+    const tokenExpired = clientRotated || this.isAccessTokenExpired();
+    const isConnected = Boolean(this.session && !tokenExpired && !clientRotated);
+    const needsReauth = Boolean(hasSavedSession && (tokenExpired || clientRotated));
     const readyForZeroConfigSignIn = Boolean(
       clientId && (tokenExchangeProxyUrl || hasLocalClientSecret || hasBuiltInInstalledAppConfig)
     );
@@ -520,6 +540,27 @@ class DesktopOAuthService {
       body: body.toString(),
     });
     const json = await res.json().catch(() => ({}));
+
+    // Auto-heal stale local DPAPI secret if built-in Installed App runtime exists for same Client ID
+    if (
+      res.status === 401 &&
+      json?.error === 'invalid_client' &&
+      resolved.source === 'pkce_dpapi_secret' &&
+      this.hasBuiltInInstalledAppConfig()
+    ) {
+      this.logWarn('Local DPAPI secret returned invalid_client; auto-falling back to built-in Installed App runtime');
+      this.wipeFileSecurely(this.clientSecretFilePath);
+      const retryBody = new URLSearchParams(paramsObj);
+      retryBody.set('client_secret', String(this.builtInRuntime.resolveSecret() || '').trim());
+      const retryRes = await this.fetchImpl(this.tokenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: retryBody.toString(),
+      });
+      const retryJson = await retryRes.json().catch(() => ({}));
+      return { res: retryRes, json: retryJson };
+    }
+
     return { res, json };
   }
 

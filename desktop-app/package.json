@@ -1,7 +1,7 @@
 {
   "name": "ride-report-notes-desktop",
   "productName": "Ride Report Notes",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "Ride Report Notes Desktop for Windows with SQLite local storage and One-Click GitHub Auto Update",
   "author": "S.H.E Technical Department",
   "private": true,
@@ -12,9 +12,10 @@
     "clean:oauth": "node scripts/prepare-oauth-runtime.cjs --clean",
     "start": "npm run sync:web && electron .",
     "test": "vitest run",
-    "build:win": "npm run sync:web && npm run prepare:oauth && electron-builder --win nsis --publish never && npm run clean:oauth",
-    "build:win:dir": "npm run sync:web && npm run prepare:oauth && electron-builder --win dir --publish never && npm run clean:oauth",
-    "release:win": "npm run sync:web && npm run prepare:oauth && electron-builder --win nsis --publish always && npm run clean:oauth"
+    "build:win": "npm run sync:web && npm run clean:oauth && electron-builder --win nsis --publish never",
+    "build:win:internal": "npm run sync:web && npm run prepare:oauth && electron-builder --win nsis --publish never -c.directories.output=release-internal -c.win.artifactName=RideReportNotes-Setup-${version}-internal.${ext} && npm run clean:oauth",
+    "build:win:dir": "npm run sync:web && npm run clean:oauth && electron-builder --win dir --publish never",
+    "release:win": "npm run sync:web && npm run clean:oauth && electron-builder --win nsis --publish always"
   },
   "dependencies": {
     "electron-log": "^5.3.4",

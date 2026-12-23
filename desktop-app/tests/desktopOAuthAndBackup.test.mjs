@@ -392,6 +392,43 @@ describe('Ride Report Notes Windows Desktop — Native OAuth 2.0 PKCE + DPAPI + 
     expect(afterUpgrade.getLocalDpapiClientSecret()).toBe(secretFromJson);
   });
 
+  it('TEST OAUTH-5 (v2.5.1): Seamless OAuth Client ID Rotation Prompts Clean Re-Auth While Preserving 100% User SQLite Data', async () => {
+    const dpapi = makeMockDpapiCipher();
+    await store.saveRendererSnapshot({
+      reports: [{ id: 'rep-keep-1', title: 'Báo cáo quan trọng' }],
+      findings: [{ id: 'F-KEEP-1' }],
+      photos: [],
+    });
+
+    const oauth = new DesktopOAuthService({
+      userDataDir: rootDir,
+      configPath: path.join(rootDir, 'missing.json'),
+      sqliteStore: store,
+      safeStorageAdapter: dpapi,
+      openExternal: async () => {},
+    });
+    await oauth.setCustomClientId('111111111111-oldclient.apps.googleusercontent.com');
+    oauth.setLocalDpapiClientSecret('GOCSPX-OldClientSecret1111111');
+    oauth.persistEncryptedSession({
+      accessToken: 'ya29.OLD_CLIENT_TOKEN',
+      refreshToken: '1//0gOLD_REFRESH',
+      expiresAt: Date.now() + 3600_000,
+      user: { name: 'Sơn', email: 'sontv05@sungroup.com.vn' },
+      grantedScopes: ['https://www.googleapis.com/auth/drive.file'],
+      clientId: '111111111111-oldclient.apps.googleusercontent.com',
+    });
+    expect((await oauth.getAuthStatus(false)).isConnected).toBe(true);
+
+    // Rotate to future approved OAuth Client ID -> old secret ignored, prompts clean re-auth, SQLite untouched!
+    await oauth.setCustomClientId('222222222222-newapproved.apps.googleusercontent.com');
+    const rotatedStatus = await oauth.getAuthStatus(false);
+    expect(rotatedStatus.isConnected).toBe(false);
+    expect(rotatedStatus.needsReauth).toBe(true);
+    expect(rotatedStatus.lastErrorCode).toBe('client_rotated');
+    expect(rotatedStatus.hasLocalClientSecret).toBe(false);
+    expect(store.verifyIntegrity().ok).toBe(true);
+  });
+
   it('TEST BACKUP-1 & BACKUP-2: Debounced Auto Backup, Skip Unchanged, Multi-Version Non-Overwrite, MD5 Integrity, Offline Queue & 401 Refresh', async () => {
     const uploadedFiles = [];
     let online = true;

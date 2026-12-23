@@ -33,10 +33,9 @@ jobs:
           npm ci
           npm test
 
-      - name: Build & publish Windows NSIS Installer + latest.yml to GitHub Releases
+      - name: Build & publish clean public Windows NSIS Installer + latest.yml to GitHub Releases
         working-directory: desktop-app
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
         run: |
           npm run release:win

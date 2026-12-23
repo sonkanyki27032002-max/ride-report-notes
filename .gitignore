@@ -12,6 +12,7 @@ android-app/android/capacitor-cordova-android-plugins/
 desktop-app/node_modules/
 desktop-app/renderer-dist/
 desktop-app/release/
+desktop-app/release-internal/
 desktop-app/electron/.oauth-build-runtime.cjs
 
 # Internal SHE reports, user databases & backups - NEVER commit!
