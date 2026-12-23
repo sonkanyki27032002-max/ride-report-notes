@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('rideDesktop', {
     setLocalClientSecret: (clientSecret) =>
       ipcRenderer.invoke('rrn:oauth:set-client-secret', { clientSecret }),
     setProxyUrl: (proxyUrl) => ipcRenderer.invoke('rrn:oauth:set-proxy-url', { proxyUrl }),
+    importGoogleJsonFile: () => ipcRenderer.invoke('rrn:oauth:import-google-json'),
     onAuthChanged: (callback) => {
       const handler = (_e, status) => callback(status);
       ipcRenderer.on('rrn:oauth:changed', handler);

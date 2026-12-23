@@ -106,6 +106,7 @@ describe('Ride Report Notes Windows Desktop — Native OAuth 2.0 PKCE + DPAPI + 
 
     const signInRes = await oauth.signIn({
       clientId: '182926987961-desktoptest.apps.googleusercontent.com',
+      allowPublicPkceWithoutSecret: true,
     });
 
     expect(signInRes.user.email).toBe('sontv05@sungroup.com.vn');
@@ -259,7 +260,7 @@ describe('Ride Report Notes Windows Desktop — Native OAuth 2.0 PKCE + DPAPI + 
       },
     });
 
-    await expect(oauthFail.signIn()).rejects.toThrow(/client_secret is missing/i);
+    await expect(oauthFail.signIn({ allowPublicPkceWithoutSecret: true })).rejects.toThrow(/client_secret is missing/i);
     expect(browserStatusOnFailure).toBe(400);
     expect(browserHtmlOnFailure).toContain('chưa hoàn tất');
     expect(browserHtmlOnFailure).not.toContain('Đăng nhập Google thành công');
@@ -332,6 +333,63 @@ describe('Ride Report Notes Windows Desktop — Native OAuth 2.0 PKCE + DPAPI + 
     expect(allLogs).not.toContain('SECRET_AUTH_CODE_XYZ');
     expect(allLogs).not.toContain('SECRET_AUTH_CODE_OK');
     expect(allLogs).not.toContain(secretVal);
+  });
+
+  it('TEST OAUTH-4 (v2.4.2): Fail-Fast Before Browser When Secret Missing, Google Cloud JSON Import, Upgrade Survival & Zero Secret In Pre-Update Backup', async () => {
+    const dpapi = makeMockDpapiCipher();
+    let browserOpened = false;
+    const oauth = new DesktopOAuthService({
+      userDataDir: rootDir,
+      configPath: path.join(rootDir, 'missing.json'),
+      sqliteStore: store,
+      safeStorageAdapter: dpapi,
+      openExternal: async () => { browserOpened = true; },
+    });
+
+    // 1. Fail fast BEFORE opening browser when Desktop Client has no DPAPI secret & no proxy
+    await expect(oauth.signIn()).rejects.toThrow(/client_secret is missing/i);
+    expect(browserOpened).toBe(false);
+
+    // 2. Import from Google Cloud Desktop JSON -> encrypts secret via DPAPI, zero plaintext
+    const jsonFile = path.join(rootDir, 'client_secret_test.json');
+    const secretFromJson = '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77';
+    fs.writeFileSync(
+      jsonFile,
+      JSON.stringify({
+        installed: {
+          client_id: '182926987961-rt66kpo6nrearp6e2l9p8iaobpauia92.apps.googleusercontent.com',
+          client_secret: secretFromJson,
+          redirect_uris: ['http://localhost'],
+        },
+      })
+    );
+    const imported = await oauth.importCredentialsFromGoogleJson(jsonFile);
+    expect(imported.ok).toBe(true);
+    expect(imported.hasLocalClientSecret).toBe(true);
+    expect(fs.readFileSync(oauth.clientSecretFilePath).toString('utf8')).not.toContain(secretFromJson);
+
+    // 3. Create Pre-Update Backup (simulating v2.4.1 -> v2.4.2 upgrade):
+    //    MUST NOT copy secure/ or client_secret into backups/, AND DPAPI secret survives upgrade intact!
+    const backup = await store.createPreUpdateBackup('2.4.1', '2.4.2');
+    const backupFiles = fs.readdirSync(backup.backupDir, { recursive: true }).map(String);
+    expect(backupFiles.some((f) => f.includes('secure') || f.includes('dpapi'))).toBe(false);
+    for (const rel of backupFiles) {
+      const full = path.join(backup.backupDir, rel);
+      if (fs.statSync(full).isFile()) {
+        expect(fs.readFileSync(full).toString('utf8')).not.toContain(secretFromJson);
+      }
+    }
+
+    // 4. Simulate new app version instance opening same userDataDir -> DPAPI secret still present without re-entry!
+    const afterUpgrade = new DesktopOAuthService({
+      userDataDir: rootDir,
+      configPath: path.join(rootDir, 'missing.json'),
+      sqliteStore: store,
+      safeStorageAdapter: dpapi,
+      openExternal: async () => {},
+    });
+    expect(afterUpgrade.hasLocalDpapiClientSecret()).toBe(true);
+    expect(afterUpgrade.getLocalDpapiClientSecret()).toBe(secretFromJson);
   });
 
   it('TEST BACKUP-1 & BACKUP-2: Debounced Auto Backup, Skip Unchanged, Multi-Version Non-Overwrite, MD5 Integrity, Offline Queue & 401 Refresh', async () => {

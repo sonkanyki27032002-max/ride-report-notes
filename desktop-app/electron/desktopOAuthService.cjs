@@ -322,6 +322,41 @@ class DesktopOAuthService {
     return Boolean(this.getLocalDpapiClientSecret());
   }
 
+  /**
+   * Imports client_id + client_secret directly from a Google Cloud Desktop OAuth JSON file
+   * strictly in Electron Main Process memory -> encrypts client_secret with Windows DPAPI.
+   * NEVER copies the JSON file, NEVER logs the secret, NEVER returns the secret to Renderer.
+   */
+  async importCredentialsFromGoogleJson(jsonFilePath) {
+    if (!jsonFilePath || !fs.existsSync(jsonFilePath)) {
+      throw new Error('Không tìm thấy tệp JSON cấu hình Google Cloud.');
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(jsonFilePath, 'utf8'));
+    } catch {
+      throw new Error('Tệp JSON không hợp lệ.');
+    }
+    const block = parsed?.installed || parsed?.desktop || null;
+    if (!block || !block.client_id || !block.client_secret) {
+      throw new Error(
+        'Tệp JSON không phải loại OAuth Desktop app của Google Cloud (thiếu trường "installed.client_id" hoặc "installed.client_secret").'
+      );
+    }
+    await this.setCustomClientId(String(block.client_id));
+    this.setLocalDpapiClientSecret(String(block.client_secret));
+    this.logInfo('Imported Desktop OAuth credentials from Google Cloud JSON into Windows DPAPI', {
+      clientId: this.getActiveClientId(),
+    });
+    const status = await this.getAuthStatus(false);
+    this.onAuthStateChanged(status);
+    return {
+      ok: true,
+      clientId: this.getActiveClientId(),
+      hasLocalClientSecret: true,
+    };
+  }
+
   persistEncryptedSession(sessionObj) {
     this.writeDpapiFile(this.tokenFilePath, sessionObj);
   }
@@ -451,7 +486,7 @@ class DesktopOAuthService {
    *   Holds the loopback HTTP response until token exchange + userinfo + DPAPI save
    *   ACTUALLY SUCCEED, so the browser NEVER displays a false success checkmark on error!
    */
-  async signIn({ clientId: overrideClientId } = {}) {
+  async signIn({ clientId: overrideClientId, allowPublicPkceWithoutSecret = false } = {}) {
     if (overrideClientId) {
       await this.setCustomClientId(overrideClientId);
     }
@@ -460,6 +495,24 @@ class DesktopOAuthService {
       throw new Error(
         'Chưa cấu hình Google OAuth Desktop Client ID. Hãy vào Cài đặt → Nâng Cao (OAuth) để kiểm tra Desktop Client ID.'
       );
+    }
+
+    // Fail fast BEFORE launching browser if Google Desktop Client has neither DPAPI secret nor PKCE proxy
+    if (
+      !allowPublicPkceWithoutSecret &&
+      clientId.endsWith('.apps.googleusercontent.com') &&
+      !this.hasLocalDpapiClientSecret() &&
+      !this.getTokenExchangeProxyUrl()
+    ) {
+      const msg =
+        'Chưa lưu Desktop Client Secret vào Windows DPAPI trên máy này. Google bắt buộc có Client Secret cho OAuth Client loại Desktop app (nếu không sẽ báo HTTP 400: client_secret is missing). Hãy dán Client Secret hoặc chọn tệp JSON từ Google Cloud Console vào khung bên dưới (chỉ làm 1 lần, tự giữ qua mọi lần cập nhật) rồi bấm Đăng nhập lại.';
+      this.lastError = msg;
+      this.lastErrorCode = 'client_secret_missing';
+      this.logWarn('Blocked sign-in before browser launch: missing DPAPI client secret & proxy URL');
+      this.onAuthStateChanged(await this.getAuthStatus(false));
+      const err = new Error(msg);
+      err.oauthCode = 'client_secret_missing';
+      throw err;
     }
 
     this.lastError = null;

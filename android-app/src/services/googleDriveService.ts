@@ -75,6 +75,12 @@ export interface DesktopOAuthBridge {
   setClientId: (clientId: string) => Promise<{ clientId: string; redirectUri: string }>;
   setLocalClientSecret?: (clientSecret: string) => Promise<{ hasLocalClientSecret: boolean }>;
   setProxyUrl?: (proxyUrl: string) => Promise<{ tokenExchangeProxyUrl: string }>;
+  importGoogleJsonFile?: () => Promise<{
+    cancelled: boolean;
+    ok?: boolean;
+    clientId?: string;
+    hasLocalClientSecret?: boolean;
+  }>;
   onAuthChanged?: (cb: (status: unknown) => void) => () => void;
 }
 

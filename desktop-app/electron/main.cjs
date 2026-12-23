@@ -189,6 +189,18 @@ function registerIpcHandlers() {
   ipcMain.handle('rrn:oauth:set-proxy-url', (_e, { proxyUrl }) =>
     oauthService.setTokenExchangeProxyUrl(proxyUrl)
   );
+  ipcMain.handle('rrn:oauth:import-google-json', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn tệp JSON Google OAuth Desktop Client (client_secret_*.json)',
+      properties: ['openFile'],
+      filters: [{ name: 'Google Cloud OAuth JSON', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePaths?.[0]) {
+      return { cancelled: true };
+    }
+    const imported = await oauthService.importCredentialsFromGoogleJson(res.filePaths[0]);
+    return { cancelled: false, ...imported };
+  });
 
   // --- GOOGLE DRIVE AUTO BACKUP IPC ---
   ipcMain.handle('rrn:autobackup:state', () => autoBackupService.getState());

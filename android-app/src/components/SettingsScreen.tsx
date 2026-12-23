@@ -176,12 +176,18 @@ export const SettingsScreen: React.FC<Props> = ({
       setPcVersions([]);
     }
     if (ds.isConnected) {
-      const [bks, reps] = await Promise.all([listDriveBackups(), listDriveCloudReports()]);
+      const [bks, reps, check] = await Promise.all([
+        listDriveBackups(),
+        listDriveCloudReports(),
+        verifyDriveConnection().catch(() => null),
+      ]);
       setDriveBackups(bks);
       setCloudReports(reps);
+      if (check) setDriveCheck(check);
     } else {
       setDriveBackups([]);
       setCloudReports([]);
+      setDriveCheck(null);
     }
   };
 
@@ -338,6 +344,11 @@ export const SettingsScreen: React.FC<Props> = ({
     setIsBusy(true);
     setOauthError(null);
     try {
+      // If user typed Client Secret directly in Desktop setup box and clicked Sign In, encrypt & save DPAPI first!
+      if (desktopElectron && desktopClientSecretInput.trim()) {
+        await getDesktopOAuthBridge()?.setLocalClientSecret?.(desktopClientSecretInput.trim());
+        setDesktopClientSecretInput('');
+      }
       const { user, verification } = await signInGoogleDrive({
         method,
         clientId: customClientId.trim() || undefined,
@@ -364,7 +375,7 @@ export const SettingsScreen: React.FC<Props> = ({
     }
   };
 
-  const handleSaveDesktopClientSecret = async () => {
+  const handleSaveDesktopClientSecret = async (alsoSignIn = false) => {
     const bridge = getDesktopOAuthBridge();
     if (!bridge?.setLocalClientSecret) return;
     try {
@@ -373,14 +384,35 @@ export const SettingsScreen: React.FC<Props> = ({
       setOauthError(null);
       showToast(
         res.hasLocalClientSecret
-          ? 'Đã mã hóa & lưu Client Secret an toàn bằng Windows DPAPI. Hãy bấm Đăng nhập Google ngay!'
+          ? 'Đã mã hóa & lưu Client Secret an toàn bằng Windows DPAPI (tự giữ qua mọi lần cập nhật).'
           : 'Đã xóa Client Secret cục bộ khỏi Windows DPAPI.',
         'success',
-        5000
+        4500
+      );
+      await refreshAll();
+      if (alsoSignIn && res.hasLocalClientSecret) {
+        await handleConnectDrive('play_services');
+      }
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Không thể lưu Client Secret.', 'error');
+    }
+  };
+
+  const handleImportGoogleJson = async () => {
+    const bridge = getDesktopOAuthBridge();
+    if (!bridge?.importGoogleJsonFile) return;
+    try {
+      const res = await bridge.importGoogleJsonFile();
+      if (res.cancelled) return;
+      setOauthError(null);
+      showToast(
+        'Đã nhập cấu hình từ tệp JSON Google Cloud & mã hóa Client Secret bằng Windows DPAPI! Bạn có thể bấm Đăng nhập Google ngay.',
+        'success',
+        5500
       );
       await refreshAll();
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Không thể lưu Client Secret.', 'error');
+      showToast(err instanceof Error ? err.message : 'Không thể nhập tệp JSON Google Cloud.', 'error');
     }
   };
 
@@ -1176,7 +1208,7 @@ export const SettingsScreen: React.FC<Props> = ({
                           🔐 Thiết lập 1 lần cho Google Desktop OAuth (Mã hóa Windows DPAPI)
                         </div>
                         <p className="text-secondary leading-relaxed">
-                          Google yêu cầu <strong>Client Secret</strong> khi đổi mã xác thực cho OAuth Client loại <em>Desktop app</em>. Để đảm bảo bảo mật tuyệt đối, ứng dụng <strong>không nhúng</strong> secret vào file cài đặt — hãy dán Desktop Client Secret từ Google Cloud Console <strong>1 lần duy nhất</strong> vào ô dưới để mã hóa cục bộ bằng <strong>Windows DPAPI</strong>:
+                          Google yêu cầu <strong>Client Secret</strong> khi đổi mã xác thực cho OAuth Client loại <em>Desktop app</em>. Để bảo mật, ứng dụng <strong>không nhúng</strong> secret vào mã nguồn/GitHub/file cài đặt — dán Client Secret hoặc chọn file JSON tải từ Google Cloud Console <strong>1 lần duy nhất</strong> để mã hóa bằng <strong>Windows DPAPI</strong> (tự giữ nguyên khi cập nhật phiên bản mới):
                         </p>
                         <div className="flex flex-col sm:flex-row gap-2">
                           <input
@@ -1190,10 +1222,18 @@ export const SettingsScreen: React.FC<Props> = ({
                           <button
                             type="button"
                             disabled={isBusy || !desktopClientSecretInput.trim()}
-                            onClick={handleSaveDesktopClientSecret}
+                            onClick={() => handleSaveDesktopClientSecret(true)}
                             className="min-h-[42px] px-4 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 text-accent-fg font-bold"
                           >
-                            Lưu Mã Hóa DPAPI
+                            Lưu DPAPI & Đăng Nhập
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={handleImportGoogleJson}
+                            className="min-h-[42px] px-3.5 rounded-xl bg-surface border border-strong text-primary hover:bg-surface-subtle font-bold"
+                          >
+                            Chọn File JSON
                           </button>
                         </div>
                       </div>
@@ -1292,8 +1332,19 @@ export const SettingsScreen: React.FC<Props> = ({
                             </div>
                           )}
                           <div className="min-w-0">
-                            <div className="text-sm font-extrabold text-primary truncate">
-                              {driveState.user?.name || 'Google Account'}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-extrabold text-primary truncate">
+                                {driveState.user?.name || 'Google Account'}
+                              </span>
+                              {driveCheck?.ok ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[var(--rrn-success-bg)] border border-[var(--rrn-success-border)] text-[var(--rrn-success-text)]">
+                                  ✓ Đã kết nối Google Drive
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[var(--rrn-p2-bg)] border border-[var(--rrn-p2-border)] text-[var(--rrn-p2-text)]">
+                                  Đang xác minh Drive API...
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs text-muted truncate">
                               {driveState.user?.email || 'Đã xác thực OAuth 2.0 (drive.file)'}
@@ -1787,10 +1838,18 @@ export const SettingsScreen: React.FC<Props> = ({
                       <button
                         type="button"
                         disabled={isBusy || !desktopClientSecretInput.trim()}
-                        onClick={handleSaveDesktopClientSecret}
+                        onClick={() => handleSaveDesktopClientSecret(false)}
                         className="min-h-[44px] px-4 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 text-accent-fg text-xs font-bold"
                       >
                         Lưu DPAPI
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={handleImportGoogleJson}
+                        className="min-h-[44px] px-3.5 rounded-xl border border-strong bg-surface hover:bg-surface-subtle text-primary text-xs font-bold"
+                      >
+                        Nhập JSON
                       </button>
                       {authDiag?.hasLocalClientSecret && (
                         <button
