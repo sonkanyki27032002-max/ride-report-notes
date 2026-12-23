@@ -147,6 +147,7 @@ class DesktopAutoUpdaterService {
     this.state = {
       status: 'idle', // idle | checking | available | up-to-date | downloading | preparing | ready-to-restart | installing | error
       currentVersion,
+      latestVersion: null,
       availableVersion: null,
       releaseName: null,
       releaseNotes: null,
@@ -244,6 +245,7 @@ class DesktopAutoUpdaterService {
       this.isBusy = false;
       this.emitState({
         status: 'available',
+        latestVersion: check.targetVersion,
         availableVersion: check.targetVersion,
         releaseName: info.releaseName || `Ride Report Notes v${check.targetVersion}`,
         releaseNotes: formatReleaseNotes(info.releaseNotes),
@@ -254,12 +256,14 @@ class DesktopAutoUpdaterService {
       });
     });
 
-    au.on('update-not-available', () => {
+    au.on('update-not-available', (info) => {
       this.isBusy = false;
       this.emitState({
         status: 'up-to-date',
+        latestVersion: info?.version || this.currentVersion,
         availableVersion: null,
-        releaseNotes: null,
+        releaseDate: info?.releaseDate || this.state.releaseDate || null,
+        releaseNotes: info?.releaseNotes ? formatReleaseNotes(info.releaseNotes) : null,
         errorMessage: null,
         lastCheckedAt: new Date().toISOString(),
       });

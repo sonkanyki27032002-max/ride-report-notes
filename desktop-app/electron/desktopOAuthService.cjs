@@ -19,6 +19,8 @@ const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
+const DEFAULT_DESKTOP_CLIENT_ID =
+  '182926987961-rt66kpo6nrearp6e2l9p8iaobpauia92.apps.googleusercontent.com';
 
 const DEFAULT_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
@@ -47,7 +49,7 @@ function generatePkcePair() {
 function loadDesktopOAuthConfig(configPath) {
   if (!configPath || !fs.existsSync(configPath)) {
     return {
-      desktopClientId: '',
+      desktopClientId: DEFAULT_DESKTOP_CLIENT_ID,
       scopes: [...DEFAULT_SCOPES],
       loopbackHost: '127.0.0.1',
       loopbackCallbackPath: '/oauth2/callback',
@@ -61,7 +63,7 @@ function loadDesktopOAuthConfig(configPath) {
   }
   const parsed = JSON.parse(raw);
   return {
-    desktopClientId: String(parsed.desktopClientId || '').trim(),
+    desktopClientId: String(parsed.desktopClientId || DEFAULT_DESKTOP_CLIENT_ID).trim(),
     scopes:
       Array.isArray(parsed.scopes) && parsed.scopes.length > 0
         ? parsed.scopes.map(String)
@@ -136,7 +138,7 @@ class DesktopOAuthService {
 
   getActiveClientId() {
     const saved = this.sqliteStore?.getSetting?.('desktop_oauth_client_id') || '';
-    return String(saved || this.config.desktopClientId || '').trim();
+    return String(saved || this.config.desktopClientId || DEFAULT_DESKTOP_CLIENT_ID).trim();
   }
 
   async setCustomClientId(clientId) {
@@ -580,4 +582,5 @@ module.exports = {
   loadDesktopOAuthConfig,
   generatePkcePair,
   EMBEDDED_SECRET_PATTERN,
+  DEFAULT_DESKTOP_CLIENT_ID,
 };

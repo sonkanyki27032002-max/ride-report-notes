@@ -1,5 +1,5 @@
 {
-  "desktopClientId": "",
+  "desktopClientId": "182926987961-rt66kpo6nrearp6e2l9p8iaobpauia92.apps.googleusercontent.com",
   "scopes": [
     "https://www.googleapis.com/auth/drive.file",
     "https://www.googleapis.com/auth/userinfo.profile",
@@ -7,5 +7,5 @@
   ],
   "loopbackHost": "127.0.0.1",
   "loopbackCallbackPath": "/oauth2/callback",
-  "notes": "Set desktopClientId to your Google Cloud OAuth 2.0 Client ID (Desktop App / PKCE public client) or enter it directly inside Settings -> Nâng Cao (OAuth). NEVER embed any Client Secret (GOCSPX-*) in this file or in the application."
+  "notes": "Official Ride Report Notes Windows Desktop OAuth 2.0 public Client ID (PKCE + Loopback). NEVER embed any Client Secret (GOCSPX-*) in this file or in the application."
 }

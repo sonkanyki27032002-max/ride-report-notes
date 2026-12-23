@@ -249,12 +249,23 @@
 
     const statusBadge =
       st.status === 'available'
-        ? `<span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:var(--rrn-accent-soft);color:var(--rrn-accent-text)">Có bản mới v${escapeHtml(st.availableVersion)}</span>`
+        ? `<span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:var(--rrn-accent-soft);color:var(--rrn-accent-text)">Đã có phiên bản mới v${escapeHtml(st.availableVersion)}</span>`
         : st.status === 'up-to-date'
-        ? `<span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:var(--rrn-success-bg);color:var(--rrn-success-text)">Đang ở bản mới nhất</span>`
+        ? `<span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:var(--rrn-success-bg);color:var(--rrn-success-text)">Bạn đang sử dụng phiên bản mới nhất</span>`
         : st.status === 'error'
         ? `<span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:var(--rrn-danger-bg);color:var(--rrn-danger-text)">Lỗi cập nhật</span>`
-        : `<span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:var(--rrn-bg-surface-subtle);color:var(--rrn-text-muted)">${escapeHtml(st.status)}</span>`;
+        : st.status === 'checking'
+        ? `<span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:var(--rrn-info-bg);color:var(--rrn-info-text)">Đang kiểm tra GitHub...</span>`
+        : `<span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:var(--rrn-bg-surface-subtle);color:var(--rrn-text-muted)">Sẵn sàng kiểm tra</span>`;
+
+    const latestVerLabel = st.availableVersion
+      ? `v${escapeHtml(st.availableVersion)}`
+      : st.latestVersion
+      ? `v${escapeHtml(st.latestVersion)}`
+      : 'Chưa kiểm tra';
+    const releaseDateLabel = st.releaseDate
+      ? new Date(st.releaseDate).toLocaleString('vi-VN')
+      : '—';
 
     card.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px">
@@ -271,21 +282,45 @@
       </div>
 
       <div style="display:grid;gap:14px">
+        <div class="rrn-upd-box" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;font-size:12px">
+          <div>
+            <div style="color:var(--rrn-text-muted);font-size:11px;font-weight:700">PHIÊN BẢN HIỆN TẠI</div>
+            <div style="font-size:16px;font-weight:900;margin-top:2px">v${escapeHtml(st.currentVersion)}</div>
+          </div>
+          <div>
+            <div style="color:var(--rrn-text-muted);font-size:11px;font-weight:700">MỚI NHẤT TRÊN GITHUB</div>
+            <div style="font-size:16px;font-weight:900;margin-top:2px">${latestVerLabel}</div>
+          </div>
+          <div>
+            <div style="color:var(--rrn-text-muted);font-size:11px;font-weight:700">NGÀY PHÁT HÀNH</div>
+            <div style="font-size:13px;font-weight:700;margin-top:4px">${releaseDateLabel}</div>
+          </div>
+        </div>
+
         <div class="rrn-upd-box" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
           <div style="font-size:12px;line-height:1.6">
             <div><strong>Nguồn phát hành:</strong> <code style="font-family:monospace">${escapeHtml(st.repository?.feedSource || '')}</code></div>
-            <div><strong>Chế độ kiểm tra:</strong> Khi mở app • Định kỳ mỗi 6 giờ • Không hạ cấp • 0 GitHub Token nhúng</div>
+            <div><strong>Tự động kiểm tra:</strong> Khi mở ứng dụng • Định kỳ mỗi 6 giờ • Không hạ cấp • 0 GitHub Token</div>
             <div><strong>Kiểm tra gần nhất:</strong> ${st.lastCheckedAt ? new Date(st.lastCheckedAt).toLocaleString('vi-VN') : 'Chưa kiểm tra'}</div>
             <div><strong>SQLite Database:</strong> ${health.ok ? '✅ Toàn vẹn OK' : '❌ ' + escapeHtml(health.message)} (${(health.dbSizeBytes / 1024).toFixed(1)} KB)</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button id="rrn-upd-probe" class="rrn-upd-btn rrn-upd-btn-secondary" ${busy ? 'disabled' : ''}>Kiểm tra Repo</button>
             <button id="rrn-upd-check" class="rrn-upd-btn rrn-upd-btn-primary" ${busy ? 'disabled' : ''}>
-              ${st.status === 'checking' ? 'Đang kiểm tra...' : 'Kiểm tra cập nhật'}
+              ${st.status === 'checking' ? 'Đang kiểm tra...' : 'KIỂM TRA CẬP NHẬT'}
             </button>
           </div>
           <div id="rrn-probe-result" style="display:none;width:100%;font-size:12px;padding:8px 10px;border-radius:10px;background:var(--rrn-bg-surface);border:1px solid var(--rrn-border-subtle)"></div>
         </div>
+
+        ${
+          st.status === 'up-to-date'
+            ? `
+          <div class="rrn-upd-box" style="border-color:var(--rrn-success-border);background:var(--rrn-success-bg);color:var(--rrn-success-text);font-size:13px;font-weight:800">
+            ✅ Bạn đang sử dụng phiên bản mới nhất (v${escapeHtml(st.currentVersion)}).
+          </div>`
+            : ''
+        }
 
         ${
           st.status === 'available' || st.status === 'ready-to-restart'
@@ -293,11 +328,11 @@
           <div class="rrn-upd-box" style="border-color:var(--rrn-accent-border);background:var(--rrn-accent-soft)">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <div>
-                <div style="font-size:15px;font-weight:900">Phiên bản mới: v${escapeHtml(st.availableVersion)}</div>
-                <div style="font-size:12px;color:var(--rrn-text-secondary);margin-top:2px">${escapeHtml(st.releaseName || '')}</div>
+                <div style="font-size:15px;font-weight:900">Đã có phiên bản mới v${escapeHtml(st.availableVersion)}</div>
+                <div style="font-size:12px;color:var(--rrn-text-secondary);margin-top:2px">${escapeHtml(st.releaseName || '')} ${st.releaseDate ? '• ' + escapeHtml(releaseDateLabel) : ''}</div>
               </div>
               <button id="rrn-upd-install-now" class="rrn-upd-btn rrn-upd-btn-primary">
-                ${st.status === 'ready-to-restart' ? 'Cài đặt & Khởi động lại ngay' : 'Cập nhật ngay'}
+                ${st.status === 'ready-to-restart' ? 'CÀI ĐẶT & KHỞI ĐỘNG LẠI NGAY' : 'CẬP NHẬT NGAY'}
               </button>
             </div>
             <div style="margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--rrn-bg-surface);border:1px solid var(--rrn-border-subtle);font-size:12px;white-space:pre-line;line-height:1.55">
