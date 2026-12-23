@@ -217,6 +217,123 @@ describe('Ride Report Notes Windows Desktop — Native OAuth 2.0 PKCE + DPAPI + 
     expect(() => noDpapi.persistEncryptedSession({ accessToken: 'plain' })).toThrow(/DPAPI/i);
   });
 
+  it('TEST OAUTH-3 (v2.4.1 Root-Cause Fix): Holds Browser Callback Until Real Token Exchange Completes, Supports DPAPI Client Secret & Never Logs Secrets', async () => {
+    const dpapi = makeMockDpapiCipher();
+    const capturedLogs = [];
+    const testLogger = {
+      info: (...args) => capturedLogs.push(JSON.stringify(args)),
+      warn: (...args) => capturedLogs.push(JSON.stringify(args)),
+    };
+
+    // 3a. Simulate Google returning HTTP 400 "client_secret is missing." -> browser MUST receive HTTP 400 error page (NEVER fake green checkmark!)
+    let browserStatusOnFailure = 0;
+    let browserHtmlOnFailure = '';
+    const failFetch = async (url) => {
+      if (String(url).includes('/token')) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({
+            error: 'invalid_request',
+            error_description: 'client_secret is missing.',
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+
+    const oauthFail = new DesktopOAuthService({
+      userDataDir: rootDir,
+      configPath: path.join(rootDir, 'missing.json'),
+      sqliteStore: store,
+      safeStorageAdapter: dpapi,
+      fetchImpl: failFetch,
+      logger: testLogger,
+      openExternal: async (url) => {
+        const parsed = new URL(url);
+        const cb = await fetch(
+          `${parsed.searchParams.get('redirect_uri')}?code=SECRET_AUTH_CODE_XYZ&state=${encodeURIComponent(parsed.searchParams.get('state'))}`
+        );
+        browserStatusOnFailure = cb.status;
+        browserHtmlOnFailure = await cb.text();
+      },
+    });
+
+    await expect(oauthFail.signIn()).rejects.toThrow(/client_secret is missing/i);
+    expect(browserStatusOnFailure).toBe(400);
+    expect(browserHtmlOnFailure).toContain('chưa hoàn tất');
+    expect(browserHtmlOnFailure).not.toContain('Đăng nhập Google thành công');
+
+    // 3b. Save Desktop Client Secret strictly encrypted via Windows DPAPI -> ZERO plaintext on disk, token exchange succeeds, browser gets HTTP 200, ZERO secrets in logs!
+    const secretVal = 'GOCSPX-TestLocalDpapiSecret987654321';
+    oauthFail.setLocalDpapiClientSecret(secretVal);
+    expect(oauthFail.hasLocalDpapiClientSecret()).toBe(true);
+    const rawSecretFile = fs.readFileSync(oauthFail.clientSecretFilePath).toString('utf8');
+    expect(rawSecretFile).not.toContain(secretVal);
+
+    let sentSecretToGoogle = '';
+    let browserStatusOnSuccess = 0;
+    let authChangedFired = false;
+    let windowFocused = false;
+    const okFetch = async (url, init = {}) => {
+      if (String(url).includes('/token')) {
+        const p = new URLSearchParams(String(init.body || ''));
+        sentSecretToGoogle = p.get('client_secret') || '';
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: 'ya29.NEVER_LOG_ACCESS_TOKEN_999',
+            refresh_token: '1//0gNEVER_LOG_REFRESH_TOKEN_888',
+            expires_in: 3600,
+            scope: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email',
+          }),
+        };
+      }
+      if (String(url).includes('/userinfo')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ name: 'Trịnh Văn Sơn', email: 'sontv05@sungroup.com.vn' }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+
+    const oauthOk = new DesktopOAuthService({
+      userDataDir: rootDir,
+      configPath: path.join(rootDir, 'missing.json'),
+      sqliteStore: store,
+      safeStorageAdapter: dpapi,
+      fetchImpl: okFetch,
+      logger: testLogger,
+      onAuthStateChanged: () => { authChangedFired = true; },
+      onFocusAppWindow: () => { windowFocused = true; },
+      openExternal: async (url) => {
+        const parsed = new URL(url);
+        const cb = await fetch(
+          `${parsed.searchParams.get('redirect_uri')}?code=SECRET_AUTH_CODE_OK&state=${encodeURIComponent(parsed.searchParams.get('state'))}`
+        );
+        browserStatusOnSuccess = cb.status;
+      },
+    });
+
+    const okRes = await oauthOk.signIn();
+    expect(okRes.user.email).toBe('sontv05@sungroup.com.vn');
+    expect(sentSecretToGoogle).toBe(secretVal);
+    expect(browserStatusOnSuccess).toBe(200);
+    expect(authChangedFired).toBe(true);
+    expect(windowFocused).toBe(true);
+
+    // STRICT LOG PRIVACY AUDIT: ZERO access_token, refresh_token, code, or client_secret in logs!
+    const allLogs = capturedLogs.join('\n');
+    expect(allLogs).not.toContain('ya29.NEVER_LOG_ACCESS_TOKEN_999');
+    expect(allLogs).not.toContain('1//0gNEVER_LOG_REFRESH_TOKEN_888');
+    expect(allLogs).not.toContain('SECRET_AUTH_CODE_XYZ');
+    expect(allLogs).not.toContain('SECRET_AUTH_CODE_OK');
+    expect(allLogs).not.toContain(secretVal);
+  });
+
   it('TEST BACKUP-1 & BACKUP-2: Debounced Auto Backup, Skip Unchanged, Multi-Version Non-Overwrite, MD5 Integrity, Offline Queue & 401 Refresh', async () => {
     const uploadedFiles = [];
     let online = true;

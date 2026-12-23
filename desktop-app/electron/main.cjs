@@ -183,6 +183,12 @@ function registerIpcHandlers() {
   ipcMain.handle('rrn:oauth:set-client-id', (_e, { clientId }) =>
     oauthService.setCustomClientId(clientId)
   );
+  ipcMain.handle('rrn:oauth:set-client-secret', (_e, { clientSecret }) =>
+    oauthService.setLocalDpapiClientSecret(clientSecret)
+  );
+  ipcMain.handle('rrn:oauth:set-proxy-url', (_e, { proxyUrl }) =>
+    oauthService.setTokenExchangeProxyUrl(proxyUrl)
+  );
 
   // --- GOOGLE DRIVE AUTO BACKUP IPC ---
   ipcMain.handle('rrn:autobackup:state', () => autoBackupService.getState());
@@ -305,6 +311,18 @@ if (!gotSingleLock) {
       sqliteStore,
       safeStorageAdapter: safeStorage,
       openExternal: (url) => shell.openExternal(url),
+      onAuthStateChanged: (status) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('rrn:oauth:changed', status);
+        }
+      },
+      onFocusAppWindow: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      },
       logger: log,
     });
     const oauthInitStatus = await oauthService.initialize();

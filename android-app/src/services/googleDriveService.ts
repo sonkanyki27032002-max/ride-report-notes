@@ -47,6 +47,9 @@ export interface DesktopOAuthBridge {
     isConnected: boolean;
     hasSavedSession: boolean;
     hasRefreshToken: boolean;
+    hasLocalClientSecret?: boolean;
+    tokenExchangeProxyUrl?: string;
+    authExchangeMode?: 'pkce_proxy' | 'pkce_dpapi_secret' | 'pkce_public';
     tokenExpired: boolean;
     needsReauth: boolean;
     authMethod: 'desktop_pkce_loopback' | null;
@@ -58,6 +61,8 @@ export interface DesktopOAuthBridge {
     grantedScopes: string[];
     configured: boolean;
     encryptedStorage: string;
+    lastError?: string | null;
+    lastErrorCode?: string | null;
   }>;
   signIn: (opts?: { clientId?: string }) => Promise<{
     user: GoogleDriveUser;
@@ -68,6 +73,9 @@ export interface DesktopOAuthBridge {
   signOut: () => Promise<{ ok: boolean }>;
   getAccessToken: (opts?: { forceRefresh?: boolean }) => Promise<string>;
   setClientId: (clientId: string) => Promise<{ clientId: string; redirectUri: string }>;
+  setLocalClientSecret?: (clientSecret: string) => Promise<{ hasLocalClientSecret: boolean }>;
+  setProxyUrl?: (proxyUrl: string) => Promise<{ tokenExchangeProxyUrl: string }>;
+  onAuthChanged?: (cb: (status: unknown) => void) => () => void;
 }
 
 export interface DesktopAutoBackupState {
@@ -139,6 +147,11 @@ export interface DriveAuthDiagnostics {
   grantedScopes: string[];
   originWarning?: string | null;
   sha1MismatchWarning?: string | null;
+  hasLocalClientSecret?: boolean;
+  tokenExchangeProxyUrl?: string;
+  authExchangeMode?: string;
+  lastError?: string | null;
+  lastErrorCode?: string | null;
 }
 
 export interface DriveConnectionCheckResult {
@@ -325,8 +338,13 @@ export async function getDriveAuthDiagnostics(silentRefresh = true): Promise<Dri
       expiresAt: st.expiresAt,
       grantedScopes: st.grantedScopes || [],
       originWarning: !st.configured
-        ? 'Chưa nhập Google OAuth Desktop Client ID. Vào Cài đặt → Nâng Cao (OAuth) để nhập Desktop Client ID (không cần Client Secret) rồi bấm Đăng nhập Google.'
+        ? 'Chưa nhập Google OAuth Desktop Client ID. Vào Cài đặt → Nâng Cao (OAuth) để nhập Desktop Client ID rồi bấm Đăng nhập Google.'
         : null,
+      hasLocalClientSecret: Boolean(st.hasLocalClientSecret),
+      tokenExchangeProxyUrl: st.tokenExchangeProxyUrl || '',
+      authExchangeMode: st.authExchangeMode || 'pkce_public',
+      lastError: st.lastError || null,
+      lastErrorCode: st.lastErrorCode || null,
     };
   }
 

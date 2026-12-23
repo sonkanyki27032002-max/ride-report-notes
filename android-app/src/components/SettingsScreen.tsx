@@ -39,6 +39,7 @@ import {
   downloadAndInspectDriveBackup,
   downloadCloudReportFile,
   getDesktopAutoBackupBridge,
+  getDesktopOAuthBridge,
   getDriveAuthDiagnostics,
   getGoogleDriveState,
   isDesktopElectron,
@@ -126,6 +127,9 @@ export const SettingsScreen: React.FC<Props> = ({
   const [legacyDbs, setLegacyDbs] = useState<LegacyDbDiscovery[]>([]);
   const [desktopAutoBackupState, setDesktopAutoBackupState] =
     useState<DesktopAutoBackupState | null>(null);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [desktopClientSecretInput, setDesktopClientSecretInput] = useState('');
+  const [desktopProxyUrlInput, setDesktopProxyUrlInput] = useState('');
   const desktopElectron = isDesktopElectron();
 
   const [driveBackups, setDriveBackups] = useState<DriveBackupItem[]>([]);
@@ -158,6 +162,12 @@ export const SettingsScreen: React.FC<Props> = ({
     setDriveState(ds);
     setAuthDiag(diag);
     setCustomClientId(diag.clientId || '');
+    setDesktopProxyUrlInput(diag.tokenExchangeProxyUrl || '');
+    if (diag.lastError && !ds.isConnected) {
+      setOauthError(diag.lastError);
+    } else if (ds.isConnected) {
+      setOauthError(null);
+    }
     setPcStatus(pc);
     setLegacyDbs(legacy);
     if (!nativeAndroid && pc?.supported && pc.folderName) {
@@ -197,9 +207,17 @@ export const SettingsScreen: React.FC<Props> = ({
       });
     }
 
+    const oauthBridge = getDesktopOAuthBridge();
+    const unsubOauth = oauthBridge?.onAuthChanged
+      ? oauthBridge.onAuthChanged(() => {
+          refreshAll().catch(() => {});
+        })
+      : null;
+
     return () => {
       window.removeEventListener('rrn_pc_backup_updated', onPcUpdated);
       unsubAb?.();
+      unsubOauth?.();
     };
   }, []);
 
@@ -318,6 +336,7 @@ export const SettingsScreen: React.FC<Props> = ({
   const handleConnectDrive = async (method: AndroidOAuthMethod = 'play_services') => {
     if (isBusy) return;
     setIsBusy(true);
+    setOauthError(null);
     try {
       const { user, verification } = await signInGoogleDrive({
         method,
@@ -325,18 +344,43 @@ export const SettingsScreen: React.FC<Props> = ({
       });
       setDriveCheck(verification);
       if (verification.ok) {
+        setOauthError(null);
         showToast(
           `Đã kết nối Google Drive (${user.name}${user.email ? ` • ${user.email}` : ''}).`,
           'success'
         );
       } else {
+        setOauthError(verification.message);
         showToast(`Đăng nhập thành công nhưng Drive API báo lỗi: ${verification.message}`, 'warning');
       }
       await refreshAll();
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Không thể đăng nhập Google Drive.', 'error');
+      const msg = err instanceof Error ? err.message : 'Không thể đăng nhập Google Drive.';
+      setOauthError(msg);
+      showToast(msg, 'error', 7000);
+      await refreshAll();
     } finally {
       setIsBusy(false);
+    }
+  };
+
+  const handleSaveDesktopClientSecret = async () => {
+    const bridge = getDesktopOAuthBridge();
+    if (!bridge?.setLocalClientSecret) return;
+    try {
+      const res = await bridge.setLocalClientSecret(desktopClientSecretInput.trim());
+      setDesktopClientSecretInput('');
+      setOauthError(null);
+      showToast(
+        res.hasLocalClientSecret
+          ? 'Đã mã hóa & lưu Client Secret an toàn bằng Windows DPAPI. Hãy bấm Đăng nhập Google ngay!'
+          : 'Đã xóa Client Secret cục bộ khỏi Windows DPAPI.',
+        'success',
+        5000
+      );
+      await refreshAll();
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Không thể lưu Client Secret.', 'error');
     }
   };
 
@@ -1113,6 +1157,48 @@ export const SettingsScreen: React.FC<Props> = ({
                     )}
                   </div>
 
+                  {(oauthError || authDiag?.lastError) && !driveState?.isConnected && (
+                    <div className="rounded-2xl p-4 bg-[var(--rrn-danger-bg)] border border-[var(--rrn-danger-border)] text-[var(--rrn-danger-text)] text-xs space-y-2.5">
+                      <div className="font-extrabold flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        Lỗi kết nối Google OAuth Desktop
+                      </div>
+                      <p className="leading-relaxed">{oauthError || authDiag?.lastError}</p>
+                    </div>
+                  )}
+
+                  {desktopElectron &&
+                    !driveState?.isConnected &&
+                    !authDiag?.hasLocalClientSecret &&
+                    !authDiag?.tokenExchangeProxyUrl && (
+                      <div className="rounded-2xl p-4 bg-surface-subtle border border-accent-border space-y-2.5 text-xs">
+                        <div className="font-extrabold text-primary">
+                          🔐 Thiết lập 1 lần cho Google Desktop OAuth (Mã hóa Windows DPAPI)
+                        </div>
+                        <p className="text-secondary leading-relaxed">
+                          Google yêu cầu <strong>Client Secret</strong> khi đổi mã xác thực cho OAuth Client loại <em>Desktop app</em>. Để đảm bảo bảo mật tuyệt đối, ứng dụng <strong>không nhúng</strong> secret vào file cài đặt — hãy dán Desktop Client Secret từ Google Cloud Console <strong>1 lần duy nhất</strong> vào ô dưới để mã hóa cục bộ bằng <strong>Windows DPAPI</strong>:
+                        </p>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            placeholder="Dán Desktop Client Secret (GOCSPX-...) — chỉ lưu mã hóa DPAPI trên máy này"
+                            value={desktopClientSecretInput}
+                            onChange={(e) => setDesktopClientSecretInput(e.target.value)}
+                            className="flex-1 min-h-[42px] rrn-input rounded-xl px-3.5 text-xs font-mono"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy || !desktopClientSecretInput.trim()}
+                            onClick={handleSaveDesktopClientSecret}
+                            className="min-h-[42px] px-4 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 text-accent-fg font-bold"
+                          >
+                            Lưu Mã Hóa DPAPI
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                   {/* Desktop Google Drive Auto Backup Control (always visible on Windows Desktop) */}
                   {desktopElectron && desktopAutoBackupState && (
                     <div className="rounded-2xl p-4 bg-surface-subtle border border-subtle space-y-2.5">
@@ -1665,6 +1751,89 @@ export const SettingsScreen: React.FC<Props> = ({
                       <span className="font-bold text-primary break-all">
                         {authDiag.redirectUri}
                       </span>
+                    </div>
+                    {desktopElectron && (
+                      <div className="flex flex-col sm:flex-row sm:justify-between gap-1">
+                        <span className="text-muted">Desktop Exchange Mode / DPAPI Secret:</span>
+                        <span className="font-bold text-primary">
+                          {authDiag.authExchangeMode} •{' '}
+                          {authDiag.hasLocalClientSecret
+                            ? 'Client Secret đã mã hóa Windows DPAPI'
+                            : 'Chưa lưu Client Secret cục bộ'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {desktopElectron && (
+                  <div className="space-y-3 pt-2 border-t border-subtle">
+                    <label className="text-xs font-bold text-secondary block">
+                      Desktop Client Secret cục bộ (Mã hóa Windows DPAPI — không lưu plaintext, không gửi lên GitHub)
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        placeholder={
+                          authDiag?.hasLocalClientSecret
+                            ? '•••••••••••• (Đã lưu mã hóa DPAPI — nhập mới để thay đổi)'
+                            : 'Nhập Desktop Client Secret từ Google Cloud Console'
+                        }
+                        value={desktopClientSecretInput}
+                        onChange={(e) => setDesktopClientSecretInput(e.target.value)}
+                        className="flex-1 min-h-[44px] rrn-input rounded-xl px-3.5 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy || !desktopClientSecretInput.trim()}
+                        onClick={handleSaveDesktopClientSecret}
+                        className="min-h-[44px] px-4 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 text-accent-fg text-xs font-bold"
+                      >
+                        Lưu DPAPI
+                      </button>
+                      {authDiag?.hasLocalClientSecret && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            await getDesktopOAuthBridge()?.setLocalClientSecret?.('');
+                            showToast('Đã xóa Client Secret cục bộ khỏi Windows DPAPI.', 'info');
+                            await refreshAll();
+                          }}
+                          className="min-h-[44px] px-3 rounded-xl border border-[var(--rrn-danger-border)] bg-[var(--rrn-danger-bg)] text-[var(--rrn-danger-text)] text-xs font-bold"
+                        >
+                          Xóa Secret
+                        </button>
+                      )}
+                    </div>
+                    <label className="text-xs font-bold text-secondary block pt-1">
+                      Tùy chọn: OAuth PKCE Proxy URL (HTTPS — dành cho triển khai nội bộ không cần secret trên máy trạm)
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="url"
+                        placeholder="https://your-oauth-pkce-proxy.workers.dev"
+                        value={desktopProxyUrlInput}
+                        onChange={(e) => setDesktopProxyUrlInput(e.target.value)}
+                        className="flex-1 min-h-[44px] rrn-input rounded-xl px-3.5 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          try {
+                            await getDesktopOAuthBridge()?.setProxyUrl?.(desktopProxyUrlInput.trim());
+                            showToast('Đã lưu cấu hình OAuth PKCE Proxy URL.', 'success');
+                            await refreshAll();
+                          } catch (err: unknown) {
+                            showToast(err instanceof Error ? err.message : 'URL không hợp lệ.', 'error');
+                          }
+                        }}
+                        className="min-h-[44px] px-4 rounded-xl bg-surface-subtle hover:bg-surface border border-strong text-xs font-bold text-primary"
+                      >
+                        Lưu Proxy URL
+                      </button>
                     </div>
                   </div>
                 )}

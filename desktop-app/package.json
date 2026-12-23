@@ -1,7 +1,7 @@
 {
   "name": "ride-report-notes-desktop",
   "productName": "Ride Report Notes",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "Ride Report Notes Desktop for Windows with SQLite local storage and One-Click GitHub Auto Update",
   "author": "S.H.E Technical Department",
   "private": true,

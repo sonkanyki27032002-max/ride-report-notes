@@ -30,6 +30,14 @@ contextBridge.exposeInMainWorld('rideDesktop', {
     signOut: () => ipcRenderer.invoke('rrn:oauth:sign-out'),
     getAccessToken: (opts = {}) => ipcRenderer.invoke('rrn:oauth:token', opts),
     setClientId: (clientId) => ipcRenderer.invoke('rrn:oauth:set-client-id', { clientId }),
+    setLocalClientSecret: (clientSecret) =>
+      ipcRenderer.invoke('rrn:oauth:set-client-secret', { clientSecret }),
+    setProxyUrl: (proxyUrl) => ipcRenderer.invoke('rrn:oauth:set-proxy-url', { proxyUrl }),
+    onAuthChanged: (callback) => {
+      const handler = (_e, status) => callback(status);
+      ipcRenderer.on('rrn:oauth:changed', handler);
+      return () => ipcRenderer.removeListener('rrn:oauth:changed', handler);
+    },
   },
   autoBackup: {
     getState: () => ipcRenderer.invoke('rrn:autobackup:state'),
