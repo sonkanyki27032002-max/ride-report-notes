@@ -1,0 +1,48 @@
+appId: com.sungroup.ridereportnotes.desktop
+productName: Ride Report Notes
+copyright: Copyright © 2026 S.H.E Technical Department
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - electron/**/*
+  - renderer-dist/**/*
+  - update-config.json
+  - package.json
+  - node_modules/**/*
+
+extraResources:
+  - from: update-config.json
+    to: update-config.json
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.png
+  artifactName: RideReportNotes-Setup-${version}.${ext}
+  # Avoids winCodeSign macOS symlink extraction error on non-admin Windows machines;
+  # override with -c.win.signAndEditExecutable=true when signing with an Authenticode cert in CI.
+  signAndEditExecutable: false
+  publisherName:
+    - S.H.E Technical Department
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Ride Report Notes
+  runAfterFinish: true
+
+publish:
+  - provider: github
+    owner: sonkanyki27032002-max
+    repo: ride-report-notes
+    releaseType: release
+    vPrefixedTagName: true

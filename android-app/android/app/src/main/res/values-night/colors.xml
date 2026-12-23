@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#F59E0B</color>
+    <color name="colorPrimaryDark">#0B1120</color>
+    <color name="colorAccent">#F59E0B</color>
+    <color name="rrnWindowBackground">#0B1120</color>
+    <color name="rrnSystemBarBackground">#0B1120</color>
+</resources>

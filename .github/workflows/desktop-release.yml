@@ -1,0 +1,41 @@
+name: Release Ride Report Notes Desktop (Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build untouched Web bundle (renderer source)
+        working-directory: android-app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install & test Desktop app
+        working-directory: desktop-app
+        run: |
+          npm ci
+          npm test
+
+      - name: Build & publish Windows NSIS Installer + latest.yml to GitHub Releases
+        working-directory: desktop-app
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm run release:win

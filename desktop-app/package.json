@@ -1,0 +1,28 @@
+{
+  "name": "ride-report-notes-desktop",
+  "productName": "Ride Report Notes",
+  "version": "2.3.0",
+  "description": "Ride Report Notes Desktop for Windows with SQLite local storage and One-Click GitHub Auto Update",
+  "author": "S.H.E Technical Department",
+  "private": true,
+  "main": "electron/main.cjs",
+  "scripts": {
+    "sync:web": "node scripts/sync-web-dist.cjs",
+    "start": "npm run sync:web && electron .",
+    "test": "vitest run",
+    "build:win": "npm run sync:web && electron-builder --win nsis --publish never",
+    "build:win:dir": "npm run sync:web && electron-builder --win dir --publish never",
+    "release:win": "npm run sync:web && electron-builder --win nsis --publish always"
+  },
+  "dependencies": {
+    "electron-log": "^5.3.4",
+    "electron-updater": "^6.3.9",
+    "semver": "^7.7.1",
+    "sql.js": "^1.13.0"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8",
+    "vitest": "^3.0.7"
+  }
+}

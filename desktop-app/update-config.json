@@ -1,0 +1,11 @@
+{
+  "provider": "github",
+  "owner": "sonkanyki27032002-max",
+  "repo": "ride-report-notes",
+  "repositoryVisibility": "public",
+  "privateFeedUrl": "",
+  "checkIntervalHours": 6,
+  "allowPrerelease": false,
+  "allowDowngrade": false,
+  "notes": "Official GitHub Releases feed for Ride Report Notes Desktop. NEVER put any GitHub Access Token (ghp_/github_pat_) in this file or in the app. If the repository is switched to Private, deploy private-update-proxy/worker.js and set repositoryVisibility='private' and privateFeedUrl='https://your-update-proxy.example.com/win'."
+}
