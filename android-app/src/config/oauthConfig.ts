@@ -9,7 +9,7 @@ export const GOOGLE_OAUTH_CONFIG = {
   /** Android OAuth 2.0 Client ID (bound to com.sungroup.ridereportnotes + SHA-1) */
   androidClientId: '182926987961-p28rndtdo6lj51ihb100f14b8p3927tp.apps.googleusercontent.com',
   androidPackageName: 'com.sungroup.ridereportnotes',
-  androidDebugSha1: '23:47:F5:F7:1C:E1:C0:F2:0A:A0:6B:7D:18:B8:B3:F2:22:CE:DF:7B',
+  androidDebugSha1: '8A:F8:D3:C2:92:A6:BA:3D:5C:B4:E1:D2:F3:4A:9B:BD:1D:5B:67:E6',
   androidRedirectUri:
     'com.googleusercontent.apps.182926987961-p28rndtdo6lj51ihb100f14b8p3927tp:/oauth2redirect',
 

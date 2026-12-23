@@ -46,13 +46,15 @@ import java.util.concurrent.Executors;
 @CapacitorPlugin(name = "RideLanShare")
 public class RideLanSharePlugin extends Plugin implements LanShareProtocol.EventListener {
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newCachedThreadPool();
     private LanShareProtocol protocol;
     private RideDatabaseHelper dbHelper;
     private PhotoFileStore fileStore;
     private File reportsVaultDir;
     private File sendStageDir;
     private WifiManager.MulticastLock multicastLock;
+    private WifiManager.WifiLock wifiLock;
+    private volatile boolean discoveryActive = false;
 
     @Override
     public void load() {
@@ -88,15 +90,24 @@ public class RideLanSharePlugin extends Plugin implements LanShareProtocol.Event
 
     private void acquireMulticastLock() {
         try {
+            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
             if (multicastLock == null) {
-                WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                if (wm != null) {
-                    multicastLock = wm.createMulticastLock("RideReportNotes_LAN_Share");
-                    multicastLock.setReferenceCounted(false);
-                }
+                multicastLock = wm.createMulticastLock("RideReportNotes_LAN_Share");
+                multicastLock.setReferenceCounted(false);
             }
-            if (multicastLock != null && !multicastLock.isHeld()) {
+            if (!multicastLock.isHeld()) {
                 multicastLock.acquire();
+            }
+            if (wifiLock == null) {
+                int lockMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(lockMode, "RideReportNotes_LAN_Wifi");
+                wifiLock.setReferenceCounted(false);
+            }
+            if (!wifiLock.isHeld()) {
+                wifiLock.acquire();
             }
         } catch (Exception ignored) {
         }
@@ -104,8 +115,13 @@ public class RideLanSharePlugin extends Plugin implements LanShareProtocol.Event
 
     private void releaseMulticastLockIfIdle() {
         try {
-            if (multicastLock != null && multicastLock.isHeld() && !protocol.isReceiveActive()) {
-                multicastLock.release();
+            if (!discoveryActive && (protocol == null || !protocol.isReceiveActive())) {
+                if (multicastLock != null && multicastLock.isHeld()) {
+                    multicastLock.release();
+                }
+                if (wifiLock != null && wifiLock.isHeld()) {
+                    wifiLock.release();
+                }
             }
         } catch (Exception ignored) {
         }
@@ -150,12 +166,15 @@ public class RideLanSharePlugin extends Plugin implements LanShareProtocol.Event
     public void startDiscovery(PluginCall call) {
         executor.execute(() -> {
             try {
+                discoveryActive = true;
                 acquireMulticastLock();
                 protocol.startDiscovery();
                 JSObject ret = new JSObject();
                 ret.put("peers", toJsArray(protocol.getDiscoveredPeers()));
                 call.resolve(ret);
             } catch (Exception e) {
+                discoveryActive = false;
+                releaseMulticastLockIfIdle();
                 call.reject("Không thể quét thiết bị trên mạng Wi-Fi: " + e.getMessage(), e);
             }
         });
@@ -164,6 +183,7 @@ public class RideLanSharePlugin extends Plugin implements LanShareProtocol.Event
     @PluginMethod
     public void stopDiscovery(PluginCall call) {
         executor.execute(() -> {
+            discoveryActive = false;
             protocol.stopDiscovery();
             releaseMulticastLockIfIdle();
             JSObject ret = new JSObject();
@@ -430,6 +450,9 @@ public class RideLanSharePlugin extends Plugin implements LanShareProtocol.Event
 
     @Override
     public void onItemReceived(JSONObject itemRecord) throws Exception {
+        if (itemRecord.optBoolean("duplicateSkipped", false)) {
+            return;
+        }
         String category = itemRecord.getString("category");
         if ("report".equals(category)) {
             JSONObject saved = dbHelper.insertReceivedReport(itemRecord);

@@ -33,6 +33,8 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.common.ConnectionResult;
+import com.google.android.gms.common.GoogleApiAvailability;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Scope;
@@ -97,6 +99,11 @@ public class RideDriveAuthPlugin extends Plugin {
     private static final String KEY_AUTH_METHOD = "auth_method";
     private static final String KEY_GRANTED_SCOPES = "granted_scopes";
     private static final String KEY_CUSTOM_CLIENT_ID = "custom_android_client_id";
+    private static final String KEY_PKCE_VERIFIER = "pending_pkce_verifier";
+    private static final String KEY_PKCE_STATE = "pending_pkce_state";
+    private static final String KEY_PKCE_CLIENT_ID = "pending_pkce_client_id";
+    private static final String KEY_PKCE_REDIRECT_URI = "pending_pkce_redirect_uri";
+    private static final String KEY_PKCE_TS = "pending_pkce_ts";
 
     /** Official Android OAuth 2.0 Client ID (public identifier, NOT a secret) */
     private static final String DEFAULT_ANDROID_CLIENT_ID =
@@ -108,9 +115,10 @@ public class RideDriveAuthPlugin extends Plugin {
 
     private static final long TOKEN_REFRESH_BUFFER_MS = 120_000L;
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Object tokenLock = new Object();
     private static volatile RideDriveAuthPlugin activeInstance;
+    private static volatile Uri deferredRedirectUri;
 
     private PluginCall pendingPkceCall;
     private String pendingPkceVerifier;
@@ -131,13 +139,18 @@ public class RideDriveAuthPlugin extends Plugin {
                     this::handlePlayServicesAuthResult
             );
         }
+        Uri deferred = deferredRedirectUri;
+        if (deferred != null) {
+            deferredRedirectUri = null;
+            onPkceRedirectUri(deferred);
+        }
     }
 
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
         // If user closed Chrome Custom Tabs without completing OAuth redirect, reject pendingPkceCall
-        // after a short grace window so the UI never hangs permanently in isBusy=true.
+        // after a grace window so the UI never hangs permanently in isBusy=true.
         final PluginCall waitingCall = pendingPkceCall;
         final long launchedAt = pkceLaunchedAtMs;
         if (waitingCall != null && launchedAt > 0L) {
@@ -145,11 +158,12 @@ public class RideDriveAuthPlugin extends Plugin {
                 if (pendingPkceCall == waitingCall && pkceLaunchedAtMs == launchedAt) {
                     clearPendingPkce();
                     waitingCall.reject(
-                            "Phiên đăng nhập trình duyệt (OAuth PKCE) đã bị đóng hoặc Google từ chối chuyển hướng. "
-                                    + "Kiểm tra mục 'Enable custom URI scheme' trên Google Cloud Console hoặc thử đăng nhập Play Services."
+                            "Phiên đăng nhập trình duyệt (OAuth PKCE) đã bị đóng hoặc Google chưa chuyển hướng về ứng dụng. "
+                                    + "Kiểm tra: (1) Đã bật 'Enable custom URI scheme' trong Android OAuth Client trên Google Cloud Console, "
+                                    + "và (2) Tài khoản Google đã có trong mục Test users."
                     );
                 }
-            }, 1500);
+            }, 2200);
         }
     }
 
@@ -170,9 +184,12 @@ public class RideDriveAuthPlugin extends Plugin {
     }
 
     public static void handleOAuthRedirectIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
         RideDriveAuthPlugin inst = activeInstance;
-        if (inst != null && intent != null && intent.getData() != null) {
+        if (inst != null) {
             inst.onPkceRedirectUri(intent.getData());
+        } else {
+            deferredRedirectUri = intent.getData();
         }
     }
 
@@ -358,6 +375,20 @@ public class RideDriveAuthPlugin extends Plugin {
             return;
         }
         try {
+            // Check Google Play Services availability first; if missing/outdated, automatically fall back to Chrome Custom Tabs PKCE
+            int gmsStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity);
+            if (gmsStatus != ConnectionResult.SUCCESS) {
+                startCustomTabsPkceSignIn(call, getActiveClientId());
+                return;
+            }
+            if (playAuthLauncher == null) {
+                playAuthLauncher = getActivity().getActivityResultRegistry().register(
+                        "rrn_google_drive_play_auth",
+                        new ActivityResultContracts.StartIntentSenderForResult(),
+                        this::handlePlayServicesAuthResult
+                );
+            }
+
             List<Scope> scopes = Arrays.asList(
                     new Scope(SCOPE_DRIVE_FILE),
                     new Scope(SCOPE_PROFILE),
@@ -505,6 +536,14 @@ public class RideDriveAuthPlugin extends Plugin {
             pendingPkceRedirectUri = redirectUri;
             pendingPkceState = state;
             pkceLaunchedAtMs = System.currentTimeMillis();
+            // Persist ephemeral PKCE parameters briefly so low-RAM Android Activity recreation still succeeds
+            prefs().edit()
+                    .putString(KEY_PKCE_VERIFIER, verifier)
+                    .putString(KEY_PKCE_STATE, state)
+                    .putString(KEY_PKCE_CLIENT_ID, clientId)
+                    .putString(KEY_PKCE_REDIRECT_URI, redirectUri)
+                    .putLong(KEY_PKCE_TS, pkceLaunchedAtMs)
+                    .apply();
             getBridge().saveCall(call);
 
             String scopeParam = URLEncoder.encode(SCOPE_DRIVE_FILE + " " + SCOPE_PROFILE + " " + SCOPE_EMAIL, "UTF-8");
@@ -534,6 +573,13 @@ public class RideDriveAuthPlugin extends Plugin {
         pendingPkceRedirectUri = null;
         pendingPkceState = null;
         pkceLaunchedAtMs = 0L;
+        prefs().edit()
+                .remove(KEY_PKCE_VERIFIER)
+                .remove(KEY_PKCE_STATE)
+                .remove(KEY_PKCE_CLIENT_ID)
+                .remove(KEY_PKCE_REDIRECT_URI)
+                .remove(KEY_PKCE_TS)
+                .apply();
     }
 
     private void onPkceRedirectUri(Uri uri) {
@@ -542,40 +588,63 @@ public class RideDriveAuthPlugin extends Plugin {
         String clientId = pendingPkceClientId;
         String redirectUri = pendingPkceRedirectUri;
         String expectedState = pendingPkceState;
+
+        // Recover persisted ephemeral PKCE state if Android recreated MainActivity while Chrome Custom Tabs was open
+        if ((verifier == null || verifier.isEmpty())
+                && System.currentTimeMillis() - prefs().getLong(KEY_PKCE_TS, 0L) < 10 * 60 * 1000L) {
+            verifier = prefs().getString(KEY_PKCE_VERIFIER, null);
+            expectedState = prefs().getString(KEY_PKCE_STATE, null);
+            clientId = prefs().getString(KEY_PKCE_CLIENT_ID, getActiveClientId());
+            redirectUri = prefs().getString(KEY_PKCE_REDIRECT_URI, buildReversedRedirectUri(clientId));
+        }
         clearPendingPkce();
 
-        if (call == null) return;
+        if (verifier == null || verifier.isEmpty()) {
+            if (call != null) {
+                call.reject("Phiên đăng nhập Google OAuth PKCE đã hết hạn. Vui lòng bấm Đăng nhập lại.");
+            }
+            return;
+        }
 
         String returnedState = uri.getQueryParameter("state");
         if (expectedState != null && !expectedState.equals(returnedState)) {
-            call.reject("Phiên OAuth không hợp lệ (sai mã bảo vệ state). Vui lòng thử đăng nhập lại.");
+            if (call != null) {
+                call.reject("Phiên OAuth không hợp lệ (sai mã bảo vệ state). Vui lòng thử đăng nhập lại.");
+            }
             return;
         }
 
         String error = uri.getQueryParameter("error");
         if (error != null) {
-            if ("access_denied".equalsIgnoreCase(error)) {
-                call.reject("Người dùng đã từ chối cấp quyền Google Drive.");
-            } else {
-                call.reject("Google OAuth từ chối (" + error + "). Lưu ý: OAuth PKCE qua trình duyệt cần bật 'Enable custom URI scheme' trong mục Advanced settings của Android OAuth Client trên Google Cloud Console.");
+            if (call != null) {
+                if ("access_denied".equalsIgnoreCase(error)) {
+                    call.reject("Người dùng đã từ chối cấp quyền Google Drive.");
+                } else {
+                    call.reject("Google OAuth từ chối (" + error + "). Lưu ý: OAuth PKCE qua trình duyệt cần bật 'Enable custom URI scheme' trong mục Advanced settings của Android OAuth Client trên Google Cloud Console.");
+                }
             }
             return;
         }
 
         String code = uri.getQueryParameter("code");
         if (code == null || code.isEmpty()) {
-            call.reject("Không nhận được mã xác thực OAuth từ Google.");
+            if (call != null) {
+                call.reject("Không nhận được mã xác thực OAuth từ Google.");
+            }
             return;
         }
 
+        final String finalVerifier = verifier;
+        final String finalClientId = clientId;
+        final String finalRedirectUri = redirectUri;
         executor.execute(() -> {
             try {
                 // OAuth 2.0 PKCE public Android client exchange — ZERO Client Secret!
                 String form = "code=" + URLEncoder.encode(code, "UTF-8")
-                        + "&client_id=" + URLEncoder.encode(clientId, "UTF-8")
-                        + "&redirect_uri=" + URLEncoder.encode(redirectUri, "UTF-8")
+                        + "&client_id=" + URLEncoder.encode(finalClientId, "UTF-8")
+                        + "&redirect_uri=" + URLEncoder.encode(finalRedirectUri, "UTF-8")
                         + "&grant_type=authorization_code"
-                        + "&code_verifier=" + URLEncoder.encode(verifier, "UTF-8");
+                        + "&code_verifier=" + URLEncoder.encode(finalVerifier, "UTF-8");
 
                 HttpURLConnection conn = (HttpURLConnection) new URL("https://oauth2.googleapis.com/token").openConnection();
                 conn.setRequestMethod("POST");
@@ -589,7 +658,19 @@ public class RideDriveAuthPlugin extends Plugin {
                 int rc = conn.getResponseCode();
                 String body = readStreamText(rc >= 200 && rc < 300 ? conn.getInputStream() : conn.getErrorStream());
                 if (rc < 200 || rc >= 300) {
-                    call.reject("Đổi token Google PKCE thất bại (" + rc + "): " + body);
+                    String errSummary = "HTTP " + rc;
+                    try {
+                        JSONObject errJson = new JSONObject(body);
+                        String codeStr = errJson.optString("error", "");
+                        String descStr = errJson.optString("error_description", "");
+                        if (!codeStr.isEmpty()) {
+                            errSummary = codeStr + (descStr.isEmpty() ? "" : ": " + descStr);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    if (call != null) {
+                        call.reject("Đổi token Google PKCE thất bại (" + errSummary + ").");
+                    }
                     return;
                 }
                 JSONObject json = new JSONObject(body);
@@ -605,7 +686,9 @@ public class RideDriveAuthPlugin extends Plugin {
                     }
                 }
                 if (!grantedScopes.isEmpty() && !grantedScopes.contains(SCOPE_DRIVE_FILE)) {
-                    call.reject("Bạn chưa tích chọn quyền Google Drive (drive.file). Vui lòng đăng nhập lại và cấp đủ quyền.");
+                    if (call != null) {
+                        call.reject("Bạn chưa tích chọn quyền Google Drive (drive.file). Vui lòng đăng nhập lại và cấp đủ quyền.");
+                    }
                     return;
                 }
                 if (grantedScopes.isEmpty()) {
@@ -614,7 +697,9 @@ public class RideDriveAuthPlugin extends Plugin {
 
                 completeWithAccessToken(call, accessToken, refreshToken, expiresIn, "custom_tabs_pkce", grantedScopes, null);
             } catch (Exception e) {
-                call.reject("Lỗi trao đổi mã OAuth PKCE: " + e.getMessage(), e);
+                if (call != null) {
+                    call.reject("Lỗi trao đổi mã OAuth PKCE: " + e.getMessage(), e);
+                }
             }
         });
     }
@@ -629,7 +714,9 @@ public class RideDriveAuthPlugin extends Plugin {
             GoogleSignInAccount fallbackAccount
     ) {
         if (token == null || token.isEmpty()) {
-            call.reject("Access token trống.");
+            if (call != null) {
+                call.reject("Access token trống.");
+            }
             return;
         }
         executor.execute(() -> {
@@ -665,9 +752,14 @@ public class RideDriveAuthPlugin extends Plugin {
                 ret.put("method", method);
                 ret.put("expiresAt", expiresAt);
                 ret.put("grantedScopes", new JSArray(grantedScopes));
-                call.resolve(ret);
+                notifyListeners("auth-changed", ret);
+                if (call != null) {
+                    call.resolve(ret);
+                }
             } catch (Exception e) {
-                call.reject("Lỗi lưu thông tin đăng nhập mã hóa: " + e.getMessage(), e);
+                if (call != null) {
+                    call.reject("Lỗi lưu thông tin đăng nhập mã hóa: " + e.getMessage(), e);
+                }
             }
         });
     }

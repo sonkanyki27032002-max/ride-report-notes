@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.core.splashscreen.SplashScreen;
 
 import com.getcapacitor.BridgeActivity;
+import com.sungroup.ridereportnotes.plugins.RideAppUpdatePlugin;
 import com.sungroup.ridereportnotes.plugins.RideBackupPlugin;
 import com.sungroup.ridereportnotes.plugins.RideDriveAuthPlugin;
 import com.sungroup.ridereportnotes.plugins.RideLanSharePlugin;
@@ -29,6 +30,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(RideDriveAuthPlugin.class);
         registerPlugin(RideSystemUiPlugin.class);
         registerPlugin(RideLanSharePlugin.class);
+        registerPlugin(RideAppUpdatePlugin.class);
         super.onCreate(savedInstanceState);
         RideSystemUiPlugin.applySavedSystemUi(this, getBridge() != null ? getBridge().getWebView() : null);
         handleDeepLink(getIntent());

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   CheckSquare,
+  Copy,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -11,6 +13,7 @@ import {
   Loader2,
   Radio,
   RefreshCw,
+  RotateCcw,
   Send,
   Share2,
   ShieldCheck,
@@ -91,6 +94,7 @@ export function LanShareScreen({
 
   // Send selection state
   const [selectedReportFiles, setSelectedReportFiles] = useState<LanStagedReportFile[]>([]);
+  const [photoSourceTab, setPhotoSourceTab] = useState<'unclassified' | 'report_photos'>('unclassified');
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
   const [quickReportId, setQuickReportId] = useState<string>(reports[0]?.id || '');
   const [isStagingReport, setIsStagingReport] = useState(false);
@@ -100,6 +104,12 @@ export function LanShareScreen({
 
   // Transfer live state
   const [isSending, setIsSending] = useState(false);
+  const [lastFailedTransfer, setLastFailedTransfer] = useState<{
+    targetIp: string;
+    targetPort: number;
+    peerName: string;
+    error: string;
+  } | null>(null);
   const [awaitingConsentInfo, setAwaitingConsentInfo] = useState<{
     sasCode: string;
     receiverName: string;
@@ -110,9 +120,18 @@ export function LanShareScreen({
   const [lastSummary, setLastSummary] = useState<{
     direction: 'send' | 'receive';
     count: number;
+    skippedDuplicates: number;
     totalBytes: number;
     peerName: string;
   } | null>(null);
+
+  // All classified finding photos across reports (so users can share both unclassified AND report evidence photos)
+  const reportPhotos: PhotoRecord[] = findings.flatMap((f) => f.photos || []);
+  const allShareablePhotos: PhotoRecord[] = [
+    ...unclassifiedPhotos,
+    ...reportPhotos.filter((rp) => !unclassifiedPhotos.some((up) => up.id === rp.id)),
+  ];
+  const visiblePhotos = photoSourceTab === 'unclassified' ? unclassifiedPhotos : reportPhotos;
 
   const refreshVaults = async () => {
     if (!supported) return;
@@ -144,10 +163,15 @@ export function LanShareScreen({
         setProgress(null);
         setIsSending(false);
         const items = Array.isArray(summary.items) ? summary.items : [];
+        const skippedDuplicates = items.filter(
+          (it: unknown) => Boolean((it as { duplicateSkipped?: boolean })?.duplicateSkipped)
+        ).length;
         const dir = summary.direction === 'receive' ? 'receive' : 'send';
+        setLastFailedTransfer(null);
         setLastSummary({
           direction: dir,
           count: items.length,
+          skippedDuplicates,
           totalBytes: Number(summary.totalBytes || 0),
           peerName: String(
             dir === 'receive' ? summary.senderName || '' : summary.receiverName || ''
@@ -155,10 +179,12 @@ export function LanShareScreen({
         });
         refreshVaults().catch(() => {});
         onDataChanged().catch(() => {});
+        const dupNote =
+          skippedDuplicates > 0 ? ` (${skippedDuplicates} tệp trùng SHA-256 đã tự bỏ qua)` : '';
         showToast(
           dir === 'receive'
-            ? `Đã nhận thành công ${items.length} tệp (SHA-256 hợp lệ 100%).`
-            : `Đã gửi thành công ${items.length} tệp (SHA-256 khớp 100%).`,
+            ? `Đã nhận thành công ${items.length} tệp (SHA-256 hợp lệ 100%)${dupNote}.`
+            : `Đã gửi thành công ${items.length} tệp (SHA-256 khớp 100%)${dupNote}.`,
           'success',
           4500
         );
@@ -283,20 +309,21 @@ export function LanShareScreen({
   };
 
   const allPhotosSelected =
-    unclassifiedPhotos.length > 0 && selectedPhotoIds.length === unclassifiedPhotos.length;
+    visiblePhotos.length > 0 && visiblePhotos.every((p) => selectedPhotoIds.includes(p.id));
 
   const totalSelectedCount = selectedReportFiles.length + selectedPhotoIds.length;
 
-  const handleSendToPeer = async (targetIp: string, targetPort: number) => {
+  const handleSendToPeer = async (targetIp: string, targetPort: number, peerName = targetIp) => {
     if (isSending) return;
     if (totalSelectedCount === 0) {
-      showToast('Hãy chọn ít nhất 1 báo cáo hoặc ảnh chưa phân loại trước khi gửi.', 'warning');
+      showToast('Hãy chọn ít nhất 1 báo cáo hoặc ảnh trước khi gửi.', 'warning');
       return;
     }
     setIsSending(true);
     setLastSummary(null);
+    setLastFailedTransfer(null);
     try {
-      const photos = unclassifiedPhotos.filter((p) => selectedPhotoIds.includes(p.id));
+      const photos = allShareablePhotos.filter((p) => selectedPhotoIds.includes(p.id));
       await sendLanItems({
         targetIp: targetIp.trim(),
         targetPort,
@@ -304,10 +331,17 @@ export function LanShareScreen({
         unclassifiedPhotos: photos,
       });
     } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gửi dữ liệu thất bại.';
       setIsSending(false);
       setAwaitingConsentInfo(null);
       setProgress(null);
-      showToast(err instanceof Error ? err.message : 'Gửi dữ liệu thất bại.', 'error', 5000);
+      setLastFailedTransfer({
+        targetIp: targetIp.trim(),
+        targetPort,
+        peerName,
+        error: msg,
+      });
+      showToast(msg, 'error', 5000);
     }
   };
 
@@ -410,6 +444,46 @@ export function LanShareScreen({
               </div>
             )}
 
+            {lastFailedTransfer && !isSending && !progress && (
+              <div className="rounded-3xl p-4 bg-[var(--rrn-danger-bg)] border border-[var(--rrn-danger-border)] text-[var(--rrn-danger-text)] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-xs sm:text-sm min-w-0 flex-1">
+                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="font-extrabold">
+                      Mất kết nối hoặc truyền thất bại tới {lastFailedTransfer.peerName} (
+                      {lastFailedTransfer.targetIp}:{lastFailedTransfer.targetPort})
+                    </div>
+                    <div className="text-xs opacity-90 mt-0.5 break-words">
+                      {lastFailedTransfer.error}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSendToPeer(
+                        lastFailedTransfer.targetIp,
+                        lastFailedTransfer.targetPort,
+                        lastFailedTransfer.peerName
+                      )
+                    }
+                    className="min-h-[40px] px-4 rounded-xl bg-accent text-accent-fg text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Thử gửi lại
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLastFailedTransfer(null)}
+                    className="text-xs font-bold underline px-1"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            )}
+
             {lastSummary && !progress && (
               <div className="rounded-3xl p-4 bg-[var(--rrn-success-bg)] border border-[var(--rrn-success-border)] text-[var(--rrn-success-text)] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold">
@@ -417,7 +491,11 @@ export function LanShareScreen({
                   <span>
                     {lastSummary.direction === 'send' ? 'Đã gửi' : 'Đã nhận'} thành công{' '}
                     {lastSummary.count} tệp ({formatBytes(lastSummary.totalBytes)}) • SHA-256 khớp
-                    100% {lastSummary.peerName ? `• Đối tác: ${lastSummary.peerName}` : ''}
+                    100%
+                    {lastSummary.skippedDuplicates > 0
+                      ? ` • ${lastSummary.skippedDuplicates} tệp trùng tự bỏ qua`
+                      : ''}
+                    {lastSummary.peerName ? ` • Đối tác: ${lastSummary.peerName}` : ''}
                   </span>
                 </div>
                 <button
@@ -555,27 +633,33 @@ export function LanShareScreen({
                     )}
                   </section>
 
-                  {/* 2. Unclassified Photos */}
+                  {/* 2. Photos (Unclassified + Report Evidence Photos) */}
                   <section className="rrn-card rounded-3xl p-5 space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h2 className="text-base font-extrabold text-primary flex items-center gap-2">
                           <Images className="w-5 h-5 text-accent-text" />
-                          2. Kho ảnh chưa phân loại ({selectedPhotoIds.length}/
-                          {unclassifiedPhotos.length})
+                          2. Hình ảnh cần chia sẻ ({selectedPhotoIds.length} đã chọn)
                         </h2>
                         <p className="text-xs text-muted mt-0.5">
-                          Giữ nguyên 100% chất lượng gốc & metadata (thời gian chụp, kích thước). Không tự phân loại.
+                          Giữ nguyên 100% chất lượng gốc & metadata. Chống trùng SHA-256, không xóa ảnh nguồn.
                         </p>
                       </div>
-                      {unclassifiedPhotos.length > 0 && (
+                      {visiblePhotos.length > 0 && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setSelectedPhotoIds(
-                              allPhotosSelected ? [] : unclassifiedPhotos.map((p) => p.id)
-                            )
-                          }
+                          onClick={() => {
+                            const visibleIds = visiblePhotos.map((p) => p.id);
+                            if (allPhotosSelected) {
+                              setSelectedPhotoIds((prev) =>
+                                prev.filter((id) => !visibleIds.includes(id))
+                              );
+                            } else {
+                              setSelectedPhotoIds((prev) =>
+                                Array.from(new Set([...prev, ...visibleIds]))
+                              );
+                            }
+                          }}
                           className="min-h-[38px] px-3 rounded-xl border border-subtle bg-surface-subtle text-xs font-bold text-secondary inline-flex items-center gap-1.5"
                         >
                           {allPhotosSelected ? (
@@ -583,18 +667,45 @@ export function LanShareScreen({
                           ) : (
                             <Square className="w-4 h-4" />
                           )}
-                          {allPhotosSelected ? 'Bỏ chọn hết' : 'Chọn tất cả'}
+                          {allPhotosSelected ? 'Bỏ chọn mục này' : 'Chọn tất cả'}
                         </button>
                       )}
                     </div>
 
-                    {unclassifiedPhotos.length === 0 ? (
+                    <div className="inline-flex rounded-xl border border-subtle bg-surface-subtle p-1">
+                      <button
+                        type="button"
+                        onClick={() => setPhotoSourceTab('unclassified')}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors ${
+                          photoSourceTab === 'unclassified'
+                            ? 'bg-accent text-accent-fg shadow-sm'
+                            : 'text-secondary hover:text-primary'
+                        }`}
+                      >
+                        Chưa phân loại ({unclassifiedPhotos.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPhotoSourceTab('report_photos')}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors ${
+                          photoSourceTab === 'report_photos'
+                            ? 'bg-accent text-accent-fg shadow-sm'
+                            : 'text-secondary hover:text-primary'
+                        }`}
+                      >
+                        Ảnh báo cáo ({reportPhotos.length})
+                      </button>
+                    </div>
+
+                    {visiblePhotos.length === 0 ? (
                       <p className="text-xs text-muted bg-surface-subtle border border-subtle rounded-2xl p-4">
-                        Kho ảnh chưa phân loại đang trống.
+                        {photoSourceTab === 'unclassified'
+                          ? 'Kho ảnh chưa phân loại đang trống.'
+                          : 'Chưa có ảnh đính kèm trong các báo cáo hiện tại.'}
                       </p>
                     ) : (
                       <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2 max-h-64 overflow-y-auto pr-1">
-                        {unclassifiedPhotos.map((p) => {
+                        {visiblePhotos.map((p) => {
                           const selected = selectedPhotoIds.includes(p.id);
                           const src =
                             p.thumbDisplayUrl || p.displayUrl || p.thumbnail || p.originalDataUrl;
@@ -707,7 +818,7 @@ export function LanShareScreen({
                             <button
                               type="button"
                               disabled={isSending || totalSelectedCount === 0}
-                              onClick={() => handleSendToPeer(peer.ip, peer.tcpPort)}
+                              onClick={() => handleSendToPeer(peer.ip, peer.tcpPort, peer.deviceName)}
                               className="min-h-[42px] px-4 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-45 text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
                             >
                               <Send className="w-3.5 h-3.5" />
@@ -792,12 +903,29 @@ export function LanShareScreen({
                   </div>
 
                   {localInfo?.addresses && localInfo.addresses.length > 0 && (
-                    <div className="rounded-2xl p-3 bg-surface-subtle border border-subtle text-xs font-mono space-y-1">
-                      <div className="text-muted font-sans font-bold">Địa chỉ IP Wi-Fi nội bộ:</div>
-                      <div className="text-primary font-bold">
-                        {localInfo.addresses.join('  •  ')}
-                        {localInfo.tcpPort ? ` (Port ${localInfo.tcpPort})` : ''}
+                    <div className="rounded-2xl p-3 bg-surface-subtle border border-subtle text-xs font-mono flex items-center justify-between gap-2">
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-muted font-sans font-bold">
+                          Địa chỉ IP Wi-Fi / Hotspot:
+                        </div>
+                        <div className="text-primary font-bold break-all">
+                          {localInfo.addresses.join('  •  ')}
+                          {localInfo.tcpPort ? ` (Port ${localInfo.tcpPort})` : ''}
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const primaryIp = localInfo.addresses[0];
+                          navigator.clipboard?.writeText(primaryIp).catch(() => {});
+                          showToast(`Đã sao chép IP: ${primaryIp}`, 'success', 2000);
+                        }}
+                        aria-label="Sao chép IP"
+                        className="min-h-[38px] px-3 rounded-xl border border-strong bg-surface text-primary font-sans text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Chép IP
+                      </button>
                     </div>
                   )}
 

@@ -199,6 +199,17 @@ public class LanShareProtocolTest {
             assertEquals(xlsxHash, LanShareProtocol.sha256File(new File(rxReports, "BaoCao_A2A.xlsx")));
             assertEquals(xlsxV2Hash, LanShareProtocol.sha256File(new File(rxReports, "BaoCao_A2A (1).xlsx")));
 
+            // Anti-duplication: sending EXACT same filename + IDENTICAL SHA-256 skips creating redundant copy
+            JSONObject exactDupSummary = sender.sendItems(
+                    "127.0.0.1",
+                    port,
+                    Collections.singletonList(makeItem("r-exact-dup", "report", xlsxFile, "BaoCao_A2A.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", null))
+            );
+            JSONObject exactDupItem = exactDupSummary.getJSONArray("items").getJSONObject(0);
+            assertEquals("BaoCao_A2A.xlsx", exactDupItem.getString("savedFileName"));
+            assertTrue(exactDupItem.getBoolean("duplicateSkipped"));
+            assertFalse(new File(rxReports, "BaoCao_A2A (2).xlsx").exists());
+
             // Explicit consent rejection MUST abort transfer
             acceptFlag.set(Boolean.FALSE);
             int beforeCount = receivedItems.size();

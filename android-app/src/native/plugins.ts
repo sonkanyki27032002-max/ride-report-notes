@@ -304,12 +304,46 @@ export interface RideLanSharePlugin {
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
+export interface RideAppUpdatePlugin {
+  getInstalledAppInfo(): Promise<{
+    packageName: string;
+    versionName: string;
+    versionCode: number;
+    signingCertSha1: string;
+    signingCertSha256: string;
+    canRequestPackageInstalls: boolean;
+  }>;
+  downloadAndVerifyApk(opts: {
+    downloadUrl: string;
+    expectedSha256: string;
+  }): Promise<{
+    ok: boolean;
+    apkPath: string;
+    sizeBytes: number;
+    sha256: string;
+    packageName: string;
+    versionName: string;
+    versionCode: number;
+    signingCertSha256: string;
+    canRequestPackageInstalls: boolean;
+  }>;
+  openPackageInstaller(opts: { apkPath: string }): Promise<{
+    launchedInstaller: boolean;
+    needsUnknownSourcesPermission: boolean;
+  }>;
+  addListener(
+    eventName: string,
+    listenerFunc: (data: Record<string, unknown>) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
 export const RideStorage = registerPlugin<RideStoragePlugin>('RideStorage');
 export const RideMedia = registerPlugin<RideMediaPlugin>('RideMedia');
 export const RideBackup = registerPlugin<RideBackupPlugin>('RideBackup');
 export const RideDriveAuth = registerPlugin<RideDriveAuthPlugin>('RideDriveAuth');
 export const RideSystemUi = registerPlugin<RideSystemUiPlugin>('RideSystemUi');
 export const RideLanShare = registerPlugin<RideLanSharePlugin>('RideLanShare');
+export const RideAppUpdate = registerPlugin<RideAppUpdatePlugin>('RideAppUpdate');
 
 export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';

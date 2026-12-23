@@ -27,6 +27,13 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { isNativeAndroid } from '../native/plugins';
 import { getPlatformCapabilities } from '../platform/capabilities';
 import {
+  checkAndroidApkUpdate,
+  downloadAndVerifyAndroidApk,
+  openVerifiedAndroidApkInstaller,
+  type AndroidApkDownloadProgress,
+  type AndroidUpdateCheckResult,
+} from '../services/androidUpdateService';
+import {
   createAndSaveFullZipBackup,
   executeRestoreAndroid,
   inspectBackupBytes,
@@ -137,6 +144,16 @@ export const SettingsScreen: React.FC<Props> = ({
   const [isBusy, setIsBusy] = useState(false);
   const [progress, setProgress] = useState<{ msg: string; pct: number } | null>(null);
 
+  // Android APK GitHub Auto Update state
+  const [androidUpdateInfo, setAndroidUpdateInfo] = useState<AndroidUpdateCheckResult | null>(null);
+  const [isCheckingApkUpdate, setIsCheckingApkUpdate] = useState(false);
+  const [isDownloadingApk, setIsDownloadingApk] = useState(false);
+  const [apkDownloadProgress, setApkDownloadProgress] =
+    useState<AndroidApkDownloadProgress | null>(null);
+  const [verifiedApkPath, setVerifiedApkPath] = useState<string | null>(null);
+  const [needsUnknownSourcesGuide, setNeedsUnknownSourcesGuide] = useState(false);
+  const [apkUpdateError, setApkUpdateError] = useState<string | null>(null);
+
   const [pendingRestore, setPendingRestore] = useState<{
     source: 'LOCAL_ZIP' | 'GOOGLE_DRIVE' | 'WEB_MIGRATION';
     preview: BackupInspectionPreview;
@@ -220,12 +237,96 @@ export const SettingsScreen: React.FC<Props> = ({
         })
       : null;
 
+    if (nativeAndroid) {
+      checkAndroidApkUpdate()
+        .then(setAndroidUpdateInfo)
+        .catch(() => {});
+    }
+
     return () => {
       window.removeEventListener('rrn_pc_backup_updated', onPcUpdated);
       unsubAb?.();
       unsubOauth?.();
     };
   }, []);
+
+  const handleCheckAndroidUpdate = async (silent = false) => {
+    if (!nativeAndroid || isCheckingApkUpdate) return;
+    setIsCheckingApkUpdate(true);
+    setApkUpdateError(null);
+    try {
+      const res = await checkAndroidApkUpdate();
+      setAndroidUpdateInfo(res);
+      if (!silent) {
+        if (res.error) {
+          showToast(res.message, 'warning', 4500);
+        } else if (res.hasUpdate && res.latestRelease) {
+          showToast(
+            `Đã phát hiện phiên bản mới v${res.latestRelease.versionName} trên GitHub Releases!`,
+            'success',
+            4500
+          );
+        } else {
+          showToast(res.message, 'info', 3500);
+        }
+      }
+    } finally {
+      setIsCheckingApkUpdate(false);
+    }
+  };
+
+  const handleDownloadAndInstallAndroidUpdate = async () => {
+    const rel = androidUpdateInfo?.latestRelease;
+    const expectedSha = androidUpdateInfo?.expectedSha256;
+    if (!rel) return;
+    if (!expectedSha) {
+      const msg =
+        'Bản phát hành trên GitHub chưa có mã SHA-256 hợp lệ nên ứng dụng từ chối tải tự động để bảo vệ an toàn.';
+      setApkUpdateError(msg);
+      showToast(msg, 'error', 6000);
+      return;
+    }
+
+    setIsDownloadingApk(true);
+    setApkUpdateError(null);
+    setNeedsUnknownSourcesGuide(false);
+    setApkDownloadProgress({
+      percent: 5,
+      downloadedBytes: 0,
+      totalBytes: rel.apkSizeBytes,
+      stage: 'Đang kết nối GitHub Releases...',
+    });
+
+    try {
+      const verified = await downloadAndVerifyAndroidApk({
+        downloadUrl: rel.apkDownloadUrl,
+        expectedSha256: expectedSha,
+        onProgress: (p) => setApkDownloadProgress(p),
+      });
+      setVerifiedApkPath(verified.apkPath);
+      const installRes = await openVerifiedAndroidApkInstaller(verified.apkPath);
+      if (installRes.needsUnknownSourcesPermission) {
+        setNeedsUnknownSourcesGuide(true);
+        showToast(
+          'Vui lòng bật "Cho phép từ nguồn này" cho Ride Report Notes rồi quay lại bấm "Mở trình cài đặt APK".',
+          'info',
+          7000
+        );
+      } else {
+        showToast(
+          `Đã xác minh SHA-256 & chứng chỉ ký hợp lệ (v${verified.versionName}). Hãy xác nhận Cài đặt trên hộp thoại Android — dữ liệu hiện có sẽ được giữ nguyên 100%.`,
+          'success',
+          6000
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Tải hoặc xác minh bản cập nhật APK thất bại.';
+      setApkUpdateError(msg);
+      showToast(msg, 'error', 6500);
+    } finally {
+      setIsDownloadingApk(false);
+    }
+  };
 
   const copyText = (val: string, label: string) => {
     try {
@@ -785,6 +886,160 @@ export const SettingsScreen: React.FC<Props> = ({
             {/* ==================== TAB 1: GENERAL & APPEARANCE ==================== */}
             {activeTab === 'general' && (
               <>
+                {/* Android APK GitHub Auto Update */}
+                {nativeAndroid && (
+                  <section className="rrn-card rounded-3xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-2xl bg-[var(--rrn-info-bg)] border border-[var(--rrn-info-border)] text-[var(--rrn-info-text)] flex items-center justify-center">
+                          <Download className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h2 className="text-base font-extrabold text-primary">
+                            Cập Nhật Ứng Dụng (Android APK)
+                          </h2>
+                          <p className="text-xs text-muted">
+                            Tự động kiểm tra GitHub Releases chính thức • Xác minh SHA-256, Package Name, versionCode & chứng chỉ ký trước khi cài đè.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isCheckingApkUpdate || isDownloadingApk}
+                        onClick={() => handleCheckAndroidUpdate(false)}
+                        className="min-h-[42px] px-4 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 text-accent-fg text-xs font-extrabold inline-flex items-center gap-2 shadow-sm"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 ${isCheckingApkUpdate ? 'animate-spin' : ''}`}
+                        />
+                        {isCheckingApkUpdate ? 'Đang kiểm tra...' : 'KIỂM TRA CẬP NHẬT'}
+                      </button>
+                    </div>
+
+                    <div className="rounded-2xl p-3.5 bg-surface-subtle border border-subtle grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div>
+                        <div className="text-muted font-semibold">Phiên bản đang cài</div>
+                        <div className="text-sm font-extrabold text-primary mt-0.5">
+                          v{androidUpdateInfo?.currentVersion || APP_VERSION}
+                          {androidUpdateInfo?.currentVersionCode
+                            ? ` (code ${androidUpdateInfo.currentVersionCode})`
+                            : ''}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted font-semibold">Bản Android mới nhất trên GitHub</div>
+                        <div className="text-sm font-extrabold text-primary mt-0.5">
+                          {androidUpdateInfo?.latestRelease
+                            ? `v${androidUpdateInfo.latestRelease.versionName}${
+                                androidUpdateInfo.latestRelease.publishedAt
+                                  ? ` • ${new Date(
+                                      androidUpdateInfo.latestRelease.publishedAt
+                                    ).toLocaleDateString('vi-VN')}`
+                                  : ''
+                              }`
+                            : isCheckingApkUpdate
+                            ? 'Đang kiểm tra...'
+                            : 'Chưa kiểm tra / Chưa có bản APK mới'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {androidUpdateInfo && !androidUpdateInfo.hasUpdate && !apkUpdateError && (
+                      <div className="rounded-2xl px-3.5 py-2.5 bg-[var(--rrn-success-bg)] border border-[var(--rrn-success-border)] text-[var(--rrn-success-text)] text-xs font-bold flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>{androidUpdateInfo.message}</span>
+                      </div>
+                    )}
+
+                    {apkUpdateError && (
+                      <div className="rounded-2xl p-3.5 bg-[var(--rrn-danger-bg)] border border-[var(--rrn-danger-border)] text-[var(--rrn-danger-text)] text-xs font-semibold space-y-1">
+                        <div className="font-extrabold flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          Không thể cập nhật APK
+                        </div>
+                        <p>{apkUpdateError}</p>
+                      </div>
+                    )}
+
+                    {androidUpdateInfo?.hasUpdate && androidUpdateInfo.latestRelease && (
+                      <div className="rounded-2xl p-4 bg-accent-soft/50 border border-accent-border space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-sm font-extrabold text-primary">
+                              Đã có phiên bản mới v{androidUpdateInfo.latestRelease.versionName}
+                            </div>
+                            <div className="text-[11px] text-muted mt-0.5">
+                              {androidUpdateInfo.latestRelease.apkName} •{' '}
+                              {(androidUpdateInfo.latestRelease.apkSizeBytes / 1048576).toFixed(2)} MB
+                              {androidUpdateInfo.expectedSha256
+                                ? ` • SHA-256: ${androidUpdateInfo.expectedSha256.slice(0, 14)}...`
+                                : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isDownloadingApk}
+                            onClick={handleDownloadAndInstallAndroidUpdate}
+                            className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-2 shadow-sm"
+                          >
+                            {isDownloadingApk ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Download className="w-4 h-4" />
+                            )}
+                            {isDownloadingApk ? 'Đang tải & xác minh...' : 'CẬP NHẬT NGAY'}
+                          </button>
+                        </div>
+
+                        {androidUpdateInfo.latestRelease.releaseNotes && (
+                          <div className="rounded-xl p-3 bg-surface border border-subtle text-xs text-secondary whitespace-pre-wrap max-h-40 overflow-y-auto leading-relaxed">
+                            {androidUpdateInfo.latestRelease.releaseNotes}
+                          </div>
+                        )}
+
+                        {apkDownloadProgress && isDownloadingApk && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs font-bold text-primary">
+                              <span>{apkDownloadProgress.stage}</span>
+                              <span className="tabular-nums">{apkDownloadProgress.percent}%</span>
+                            </div>
+                            <div className="w-full h-2.5 rounded-full bg-surface overflow-hidden border border-subtle">
+                              <div
+                                className="h-full bg-emerald-600 transition-all duration-150"
+                                style={{ width: `${apkDownloadProgress.percent}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {needsUnknownSourcesGuide && verifiedApkPath && (
+                          <div className="rounded-xl p-3 bg-surface border border-accent-border text-xs space-y-2">
+                            <p className="font-semibold text-primary">
+                              Sau khi bật <strong>"Cho phép từ nguồn này"</strong> trong Cài đặt Android, bấm nút bên dưới để mở trình cài đặt (cài đè trực tiếp, giữ nguyên 100% báo cáo và ảnh):
+                            </p>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await openVerifiedAndroidApkInstaller(verifiedApkPath);
+                                if (res.launchedInstaller) {
+                                  setNeedsUnknownSourcesGuide(false);
+                                }
+                              }}
+                              className="min-h-[40px] px-4 rounded-xl bg-accent text-accent-fg font-bold"
+                            >
+                              Mở trình cài đặt APK ngay
+                            </button>
+                          </div>
+                        )}
+
+                        <p className="text-[11px] text-muted">
+                          🛡️ Cài đè trực tiếp bằng Android Package Installer (không gỡ bản cũ, không tự động cài âm thầm, giữ nguyên SQLite, ảnh và sao lưu).
+                        </p>
+                      </div>
+                    )}
+                  </section>
+                )}
+
                 {/* Appearance / Theme Mode */}
                 <section className="rrn-card rounded-3xl p-5 space-y-4">
                   <div className="flex items-center gap-3">
@@ -1193,9 +1448,53 @@ export const SettingsScreen: React.FC<Props> = ({
                     <div className="rounded-2xl p-4 bg-[var(--rrn-danger-bg)] border border-[var(--rrn-danger-border)] text-[var(--rrn-danger-text)] text-xs space-y-2.5">
                       <div className="font-extrabold flex items-center gap-1.5">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
-                        Lỗi kết nối Google OAuth Desktop
+                        {nativeAndroid
+                          ? 'Lỗi kết nối Google OAuth Android'
+                          : desktopElectron
+                          ? 'Lỗi kết nối Google OAuth Desktop'
+                          : 'Lỗi kết nối Google OAuth Web'}
                       </div>
-                      <p className="leading-relaxed">{oauthError || authDiag?.lastError}</p>
+                      <p className="leading-relaxed break-words">
+                        {oauthError || authDiag?.lastError}
+                      </p>
+                      {nativeAndroid && authDiag && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleConnectDrive('custom_tabs_pkce')}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-accent text-accent-fg font-bold"
+                          >
+                            Thử đăng nhập qua trình duyệt (OAuth PKCE)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyText(authDiag.appSha1, 'APK SHA-1')}
+                            className="min-h-[38px] px-3 rounded-xl bg-surface border border-strong text-primary font-bold inline-flex items-center gap-1.5"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            Chép SHA-1
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {nativeAndroid && !driveState?.isConnected && (
+                    <div className="rounded-2xl p-3.5 bg-surface-subtle border border-subtle text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-secondary font-semibold">
+                          Android sử dụng Google Play Services (không cần nhập OAuth JSON hay Client Secret).
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleConnectDrive('custom_tabs_pkce')}
+                          className="min-h-[36px] px-3 rounded-xl border border-strong bg-surface text-primary font-bold"
+                        >
+                          Đăng nhập bằng Trình duyệt (PKCE)
+                        </button>
+                      </div>
                     </div>
                   )}
 

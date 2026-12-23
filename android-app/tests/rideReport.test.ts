@@ -10,6 +10,12 @@ import {
   getPlatformOAuthClientId,
 } from '../src/config/oauthConfig';
 import {
+  compareSemVer,
+  extractSha256Hex,
+  isTrustedGitHubApkDownloadUrl,
+  selectLatestOfficialAndroidRelease,
+} from '../src/services/androidUpdateService';
+import {
   buildPortableV3BackupZipBytes,
   inspectBackupBytes,
   isSafeZipEntryPath,
@@ -420,7 +426,7 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
     );
     expect(GOOGLE_OAUTH_CONFIG.androidPackageName).toBe('com.sungroup.ridereportnotes');
     expect(GOOGLE_OAUTH_CONFIG.androidDebugSha1).toBe(
-      '23:47:F5:F7:1C:E1:C0:F2:0A:A0:6B:7D:18:B8:B3:F2:22:CE:DF:7B'
+      '8A:F8:D3:C2:92:A6:BA:3D:5C:B4:E1:D2:F3:4A:9B:BD:1D:5B:67:E6'
     );
 
     // 2. Reversed Client ID redirect URI matches official Google Android OAuth format & AndroidManifest.xml
@@ -660,6 +666,7 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
     );
     expect(mainAct).toContain('RideSystemUiPlugin.class');
     expect(mainAct).toContain('RideLanSharePlugin.class');
+    expect(mainAct).toContain('RideAppUpdatePlugin.class');
     expect(mainAct).toContain('SplashScreen.installSplashScreen(this)');
 
     const gradle = fs.readFileSync(
@@ -667,8 +674,101 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
       'utf8'
     );
     expect(gradle).toContain('applicationId "com.sungroup.ridereportnotes"');
-    expect(gradle).toContain('versionCode 20300');
-    expect(gradle).toContain('versionName "2.3.0"');
+    expect(gradle).toContain('versionCode 20600');
+    expect(gradle).toContain('versionName "2.6.0"');
+  });
+
+  it('ANDROID AUTO UPDATE: ignores Windows-only releases, verifies official GitHub APK + SHA-256 & anti-downgrade', () => {
+    // 1. Windows-only release v2.5.2 MUST NOT trigger an Android update!
+    const winOnly = selectLatestOfficialAndroidRelease([
+      {
+        tag_name: 'v2.5.2',
+        name: 'Ride Report Notes Desktop v2.5.2',
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: 'RideReportNotes-Setup-2.5.2.exe',
+            size: 95_000_000,
+            browser_download_url:
+              'https://github.com/sonkanyki27032002-max/ride-report-notes/releases/download/v2.5.2/RideReportNotes-Setup-2.5.2.exe',
+          },
+          {
+            name: 'latest.yml',
+            size: 400,
+            browser_download_url:
+              'https://github.com/sonkanyki27032002-max/ride-report-notes/releases/download/v2.5.2/latest.yml',
+          },
+        ],
+      },
+    ]);
+    expect(winOnly).toBeNull();
+
+    // 2. Mixed releases: picks highest official Android APK, ignores draft/prerelease/untrusted/Windows-only
+    const sampleSha = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const picked = selectLatestOfficialAndroidRelease([
+      {
+        tag_name: 'v2.9.0',
+        name: 'Windows Only v2.9.0',
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: 'RideReportNotes-Setup-2.9.0.exe',
+            size: 90_000_000,
+            browser_download_url:
+              'https://github.com/sonkanyki27032002-max/ride-report-notes/releases/download/v2.9.0/RideReportNotes-Setup-2.9.0.exe',
+          },
+        ],
+      },
+      {
+        tag_name: 'android-v2.7.0',
+        name: 'Draft APK',
+        draft: true,
+        prerelease: false,
+        assets: [
+          {
+            name: 'RideReportNotes-v2.7.0-android.apk',
+            size: 12_000_000,
+            browser_download_url:
+              'https://github.com/sonkanyki27032002-max/ride-report-notes/releases/download/android-v2.7.0/RideReportNotes-v2.7.0-android.apk',
+          },
+        ],
+      },
+      {
+        tag_name: 'android-v2.6.0',
+        name: 'Ride Report Notes Android v2.6.0',
+        body: 'Cải thiện Google Sign-In, LAN Hotspot và Auto Update APK.',
+        draft: false,
+        prerelease: false,
+        published_at: '2026-12-23T09:00:00Z',
+        assets: [
+          {
+            name: 'RideReportNotes-v2.6.0-android.apk',
+            size: 11_500_000,
+            browser_download_url:
+              'https://github.com/sonkanyki27032002-max/ride-report-notes/releases/download/android-v2.6.0/RideReportNotes-v2.6.0-android.apk',
+            digest: `sha256:${sampleSha}`,
+          },
+        ],
+      },
+    ]);
+    expect(picked).not.toBeNull();
+    expect(picked?.versionName).toBe('2.6.0');
+    expect(picked?.inlineSha256).toBe(sampleSha);
+    expect(compareSemVer(picked!.versionName, '2.3.0')).toBe(1);
+    expect(compareSemVer(picked!.versionName, '2.6.0')).toBe(0);
+    expect(isTrustedGitHubApkDownloadUrl(picked!.apkDownloadUrl)).toBe(true);
+    expect(
+      isTrustedGitHubApkDownloadUrl('https://evil.example.com/RideReportNotes-v2.6.0-android.apk')
+    ).toBe(false);
+    expect(extractSha256Hex(`sha256:${sampleSha.toUpperCase()}`)).toBe(sampleSha);
+
+    // 3. Verify updated Android OAuth SHA-1 matches real keystore & ZERO Client Secret in Android config
+    expect(GOOGLE_OAUTH_CONFIG.androidDebugSha1).toBe(
+      '8A:F8:D3:C2:92:A6:BA:3D:5C:B4:E1:D2:F3:4A:9B:BD:1D:5B:67:E6'
+    );
+    expect(JSON.stringify(GOOGLE_OAUTH_CONFIG)).not.toContain('GOCSPX-');
   });
 
   it('CROSS-PLATFORM ADAPTERS, AUTO-SAVE DRAFTS & LEGACY WEB DB RECOVERY (SunGroupRideReportDB)', async () => {

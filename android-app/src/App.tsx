@@ -21,6 +21,10 @@ import { ToastProvider, useToast } from './components/ui/ToastContext';
 import { LanguageProvider } from './i18n/LanguageContext';
 import { isNativeAndroid } from './native/plugins';
 import { getPlatformCapabilities } from './platform/capabilities';
+import {
+  checkAndroidApkUpdate,
+  type AndroidUpdateCheckResult,
+} from './services/androidUpdateService';
 import { buildPortableV3BackupZipBytes } from './services/backupService';
 import { exportReportExcel } from './services/exportService';
 import {
@@ -96,6 +100,9 @@ function RideReportAppInner() {
   const [isInitializing, setIsInitializing] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
+  const [androidUpdateBanner, setAndroidUpdateBanner] = useState<AndroidUpdateCheckResult | null>(
+    null
+  );
 
   // Quick Capture modal state
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
@@ -162,7 +169,18 @@ function RideReportAppInner() {
 
     if (isNativeAndroid()) {
       Network.getStatus()
-        .then((s) => setIsOnline(s.connected))
+        .then((s) => {
+          setIsOnline(s.connected);
+          if (s.connected) {
+            checkAndroidApkUpdate()
+              .then((upd) => {
+                if (upd.hasUpdate && upd.latestRelease) {
+                  setAndroidUpdateBanner(upd);
+                }
+              })
+              .catch(() => {});
+          }
+        })
         .catch(() => {});
       const netHandle = Network.addListener('networkStatusChange', (s) => setIsOnline(s.connected));
       return () => {
@@ -391,6 +409,35 @@ function RideReportAppInner() {
       {dbError && (
         <div className="bg-[var(--rrn-danger-bg)] border-b border-[var(--rrn-danger-border)] text-[var(--rrn-danger-text)] text-xs font-bold px-4 py-2.5 text-center pt-safe">
           ⚠️ {dbError}
+        </div>
+      )}
+
+      {isNativeAndroid() && androidUpdateBanner?.hasUpdate && androidUpdateBanner.latestRelease && screen !== 'settings' && (
+        <div className="bg-accent-soft border-b border-accent-border text-primary px-4 py-2.5 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 pt-safe">
+          <span>
+            ⬆️ Đã có bản cập nhật Android mới{' '}
+            <strong>v{androidUpdateBanner.latestRelease.versionName}</strong> trên GitHub Releases.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsInitialTab('general');
+                setCurrentTab('settings');
+                setScreen('settings');
+              }}
+              className="min-h-[34px] px-3 rounded-lg bg-accent text-accent-fg font-bold"
+            >
+              Cập nhật ngay
+            </button>
+            <button
+              type="button"
+              onClick={() => setAndroidUpdateBanner(null)}
+              className="min-h-[34px] px-2 text-muted font-bold"
+            >
+              Để sau
+            </button>
+          </div>
         </div>
       )}
 

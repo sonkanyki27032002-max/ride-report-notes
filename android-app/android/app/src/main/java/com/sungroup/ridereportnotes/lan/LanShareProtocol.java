@@ -51,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Cipher;
@@ -133,8 +134,11 @@ public class LanShareProtocol {
     private ServerSocket serverSocket;
     private volatile int boundTcpPort = 0;
     private DatagramSocket beaconSocket;
+    private MulticastSocket pingResponderSocket;
+    private ScheduledFuture<?> beaconTask;
     private volatile boolean discoveryActive = false;
     private MulticastSocket discoverSocket;
+    private ScheduledFuture<?> pingTask;
     private final ConcurrentHashMap<String, JSONObject> discoveredPeers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<Boolean>> pendingConsents = new ConcurrentHashMap<>();
 
@@ -402,24 +406,92 @@ public class LanShareProtocol {
         return buf;
     }
 
-    public static List<String> getLocalIPv4Addresses() {
-        List<String> out = new ArrayList<>();
+    private static boolean isExcludedCellularOrVpnInterface(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.US);
+        return lower.startsWith("rmnet")
+                || lower.startsWith("ccmni")
+                || lower.startsWith("pdp")
+                || lower.startsWith("tun")
+                || lower.startsWith("tap")
+                || lower.startsWith("ppp")
+                || lower.startsWith("dummy")
+                || lower.startsWith("lo");
+    }
+
+    private static boolean isPreferredLanInterface(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.US);
+        return lower.startsWith("wlan")
+                || lower.startsWith("ap")
+                || lower.startsWith("swlan")
+                || lower.startsWith("softap")
+                || lower.startsWith("eth")
+                || lower.startsWith("en")
+                || lower.startsWith("br")
+                || lower.startsWith("rndis")
+                || lower.contains("wi-fi")
+                || lower.contains("wifi");
+    }
+
+    private static List<NetworkInterface> getLanNetworkInterfaces() {
+        List<NetworkInterface> preferred = new ArrayList<>();
+        List<NetworkInterface> fallback = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
             while (ifaces != null && ifaces.hasMoreElements()) {
                 NetworkInterface ni = ifaces.nextElement();
                 if (!ni.isUp() || ni.isLoopback()) continue;
+                String name = ni.getName();
+                if (isExcludedCellularOrVpnInterface(name)) continue;
+                if (isPreferredLanInterface(name)) {
+                    preferred.add(ni);
+                } else {
+                    fallback.add(ni);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        preferred.addAll(fallback);
+        return preferred;
+    }
+
+    public static List<String> getLocalIPv4Addresses() {
+        List<String> out = new ArrayList<>();
+        try {
+            for (NetworkInterface ni : getLanNetworkInterfaces()) {
                 Enumeration<InetAddress> addrs = ni.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress a = addrs.nextElement();
-                    if (!a.isLoopbackAddress() && a.getAddress().length == 4) {
-                        out.add(a.getHostAddress());
+                    if (!a.isLoopbackAddress() && !a.isLinkLocalAddress() && a.getAddress().length == 4) {
+                        String host = a.getHostAddress();
+                        if (host != null && !out.contains(host)) {
+                            out.add(host);
+                        }
                     }
                 }
             }
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    /**
+     * Checks whether a file with identical SHA-256 already exists in targetDir (anti-duplication).
+     * Returns the existing matching file if found, or null if unique.
+     */
+    public static File findIdenticalFileInDir(File targetDir, String safeFileName, String expectedSha256) {
+        if (targetDir == null || !targetDir.isDirectory() || expectedSha256 == null || expectedSha256.isEmpty()) {
+            return null;
+        }
+        try {
+            File exact = new File(targetDir, safeFileName);
+            if (exact.exists() && exact.isFile() && expectedSha256.equalsIgnoreCase(sha256File(exact))) {
+                return exact;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     /* ==================== RECEIVE MODE ==================== */
@@ -450,18 +522,57 @@ public class LanShareProtocol {
             }
         });
 
-        try {
-            beaconSocket = new DatagramSocket();
-            beaconSocket.setBroadcast(true);
-            scheduler.scheduleAtFixedRate(this::broadcastBeaconSafe, 0, 1500, TimeUnit.MILLISECONDS);
-        } catch (Exception ignored) {
+        if (discoveryPort > 0) {
+            try {
+                beaconSocket = new DatagramSocket();
+                beaconSocket.setBroadcast(true);
+                if (beaconTask != null) {
+                    beaconTask.cancel(false);
+                }
+                beaconTask = scheduler.scheduleAtFixedRate(this::broadcastBeaconSafe, 0, 1500, TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+            }
+
+            // Active UDP PING responder: enables instant discovery on Android Mobile Hotspot / strict routers
+            // where broadcast/multicast may be filtered by directly replying via unicast to sender PING packets.
+            try {
+                MulticastSocket responder = new MulticastSocket(null);
+                responder.setReuseAddress(true);
+                responder.setBroadcast(true);
+                responder.bind(new InetSocketAddress(discoveryPort));
+                joinMulticastOnLanInterfaces(responder, discoveryPort);
+                this.pingResponderSocket = responder;
+                ioPool.execute(() -> {
+                    byte[] buf = new byte[2048];
+                    while (receiveActive && pingResponderSocket != null && !pingResponderSocket.isClosed()) {
+                        try {
+                            DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                            pingResponderSocket.receive(pkt);
+                            String txt = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                            JSONObject msg = new JSONObject(txt);
+                            if (PROTO_VERSION.equals(msg.optString("proto"))
+                                    && "PING".equals(msg.optString("type"))
+                                    && !deviceId.equals(msg.optString("deviceId"))) {
+                                byte[] reply = buildBeaconBytes();
+                                if (reply != null) {
+                                    pingResponderSocket.send(new DatagramPacket(reply, reply.length, pkt.getAddress(), pkt.getPort()));
+                                    if (pkt.getPort() != discoveryPort) {
+                                        pingResponderSocket.send(new DatagramPacket(reply, reply.length, pkt.getAddress(), discoveryPort));
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+            } catch (Exception ignored) {
+            }
         }
 
         return getLocalInfo();
     }
 
-    private void broadcastBeaconSafe() {
-        if (!receiveActive || beaconSocket == null || beaconSocket.isClosed()) return;
+    private byte[] buildBeaconBytes() {
         try {
             JSONObject beacon = new JSONObject();
             beacon.put("proto", PROTO_VERSION);
@@ -471,19 +582,56 @@ public class LanShareProtocol {
             beacon.put("appVersion", appVersion);
             beacon.put("tcpPort", boundTcpPort);
             beacon.put("receiveMode", true);
-            byte[] data = beacon.toString().getBytes(StandardCharsets.UTF_8);
+            return beacon.toString().getBytes(StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
 
-            beaconSocket.send(new DatagramPacket(data, data.length, InetAddress.getByName(MULTICAST_ADDR), discoveryPort));
-            beaconSocket.send(new DatagramPacket(data, data.length, InetAddress.getByName("255.255.255.255"), discoveryPort));
+    private static void joinMulticastOnLanInterfaces(MulticastSocket ms, int port) {
+        try {
+            InetAddress group = InetAddress.getByName(MULTICAST_ADDR);
+            boolean joinedAny = false;
+            for (NetworkInterface ni : getLanNetworkInterfaces()) {
+                try {
+                    if (ni.supportsMulticast()) {
+                        ms.joinGroup(new InetSocketAddress(group, port), ni);
+                        joinedAny = true;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (!joinedAny) {
+                //noinspection deprecation
+                ms.joinGroup(group);
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
-            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-            while (ifaces != null && ifaces.hasMoreElements()) {
-                NetworkInterface ni = ifaces.nextElement();
-                if (!ni.isUp() || ni.isLoopback()) continue;
+    private void broadcastBeaconSafe() {
+        if (!receiveActive || beaconSocket == null || beaconSocket.isClosed() || discoveryPort <= 0) return;
+        try {
+            byte[] data = buildBeaconBytes();
+            if (data == null) return;
+
+            try {
+                beaconSocket.send(new DatagramPacket(data, data.length, InetAddress.getByName(MULTICAST_ADDR), discoveryPort));
+            } catch (Exception ignored) {
+            }
+            try {
+                beaconSocket.send(new DatagramPacket(data, data.length, InetAddress.getByName("255.255.255.255"), discoveryPort));
+            } catch (Exception ignored) {
+            }
+
+            for (NetworkInterface ni : getLanNetworkInterfaces()) {
                 for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
                     InetAddress bcast = ia.getBroadcast();
                     if (bcast != null) {
-                        beaconSocket.send(new DatagramPacket(data, data.length, bcast, discoveryPort));
+                        try {
+                            beaconSocket.send(new DatagramPacket(data, data.length, bcast, discoveryPort));
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
             }
@@ -493,10 +641,21 @@ public class LanShareProtocol {
 
     public synchronized void stopReceiveMode() {
         receiveActive = false;
+        if (beaconTask != null) {
+            beaconTask.cancel(false);
+            beaconTask = null;
+        }
         for (Map.Entry<String, CompletableFuture<Boolean>> e : pendingConsents.entrySet()) {
             e.getValue().complete(false);
         }
         pendingConsents.clear();
+        if (pingResponderSocket != null) {
+            try {
+                pingResponderSocket.close();
+            } catch (Exception ignored) {
+            }
+            pingResponderSocket = null;
+        }
         if (beaconSocket != null) {
             try {
                 beaconSocket.close();
@@ -672,12 +831,25 @@ public class LanShareProtocol {
                 }
 
                 File targetDir = "report".equals(category) ? reportsVaultDir : photosVaultDir;
-                File finalFile = resolveNonOverwriteFile(targetDir, safeName);
-                boolean renamed = !finalFile.getName().equals(safeName);
-                if (!currentStage.renameTo(finalFile)) {
-                    throw new IOException("Không thể lưu tệp đã xác minh vào thư mục đích.");
+                File identicalExisting = findIdenticalFileInDir(targetDir, safeName, actualSha);
+                File finalFile;
+                boolean renamed = false;
+                boolean duplicateSkipped = false;
+                if (identicalExisting != null) {
+                    // Exact duplicate (same filename + identical SHA-256) — preserve existing file, skip redundant copy
+                    //noinspection ResultOfMethodCallIgnored
+                    currentStage.delete();
+                    currentStage = null;
+                    finalFile = identicalExisting;
+                    duplicateSkipped = true;
+                } else {
+                    finalFile = resolveNonOverwriteFile(targetDir, safeName);
+                    renamed = !finalFile.getName().equals(safeName);
+                    if (!currentStage.renameTo(finalFile)) {
+                        throw new IOException("Không thể lưu tệp đã xác minh vào thư mục đích.");
+                    }
+                    currentStage = null;
                 }
-                currentStage = null;
 
                 JSONObject record = new JSONObject();
                 record.put("itemId", itemId);
@@ -690,6 +862,7 @@ public class LanShareProtocol {
                 record.put("sizeBytes", fileBytes);
                 record.put("sha256", actualSha);
                 record.put("duplicateRenamed", renamed);
+                record.put("duplicateSkipped", duplicateSkipped);
                 record.put("senderName", offer.optString("senderName", ""));
                 record.put("senderPlatform", offer.optString("senderPlatform", ""));
                 record.put("metadata", meta != null ? meta : new JSONObject());
@@ -705,6 +878,7 @@ public class LanShareProtocol {
                 fileAck.put("verifiedSha256", actualSha);
                 fileAck.put("savedFileName", finalFile.getName());
                 fileAck.put("duplicateRenamed", renamed);
+                fileAck.put("duplicateSkipped", duplicateSkipped);
                 writeEncryptedJson(dos, secrets.aesKey, fileAck);
             }
 
@@ -738,12 +912,11 @@ public class LanShareProtocol {
     public synchronized void startDiscovery() throws IOException {
         if (discoveryActive) return;
         discoveryActive = true;
-        MulticastSocket ms = new MulticastSocket(discoveryPort);
+        MulticastSocket ms = new MulticastSocket(null);
         ms.setReuseAddress(true);
-        try {
-            ms.joinGroup(InetAddress.getByName(MULTICAST_ADDR));
-        } catch (Exception ignored) {
-        }
+        ms.setBroadcast(true);
+        ms.bind(new InetSocketAddress(discoveryPort));
+        joinMulticastOnLanInterfaces(ms, discoveryPort);
         this.discoverSocket = ms;
 
         ioPool.execute(() -> {
@@ -773,10 +946,65 @@ public class LanShareProtocol {
                 }
             }
         });
+
+        if (discoveryPort > 0) {
+            if (pingTask != null) {
+                pingTask.cancel(false);
+            }
+            pingTask = scheduler.scheduleAtFixedRate(this::sendDiscoveryPingSafe, 150, 1500, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void sendDiscoveryPingSafe() {
+        if (!discoveryActive || discoverSocket == null || discoverSocket.isClosed() || discoveryPort <= 0) return;
+        try {
+            JSONObject ping = new JSONObject();
+            ping.put("proto", PROTO_VERSION);
+            ping.put("type", "PING");
+            ping.put("deviceId", deviceId);
+            ping.put("platform", platform);
+            byte[] data = ping.toString().getBytes(StandardCharsets.UTF_8);
+
+            Set<String> targets = new HashSet<>();
+            targets.add(MULTICAST_ADDR);
+            targets.add("255.255.255.255");
+            // Common Mobile Hotspot host gateway IPs (Android Hotspot, Windows Hotspot, iOS Hotspot)
+            targets.add("192.168.43.1");
+            targets.add("192.168.137.1");
+            targets.add("172.20.10.1");
+
+            for (NetworkInterface ni : getLanNetworkInterfaces()) {
+                for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    InetAddress bcast = ia.getBroadcast();
+                    if (bcast != null && bcast.getHostAddress() != null) {
+                        targets.add(bcast.getHostAddress());
+                    }
+                    InetAddress addr = ia.getAddress();
+                    if (addr != null && !addr.isLoopbackAddress() && addr.getAddress().length == 4) {
+                        byte[] raw = addr.getAddress();
+                        // Probe detected subnet .1 gateway (handles dynamic Android 12+ Hotspot subnets!)
+                        String gw = (raw[0] & 0xff) + "." + (raw[1] & 0xff) + "." + (raw[2] & 0xff) + ".1";
+                        targets.add(gw);
+                    }
+                }
+            }
+
+            for (String ip : targets) {
+                try {
+                    discoverSocket.send(new DatagramPacket(data, data.length, InetAddress.getByName(ip), discoveryPort));
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     public synchronized void stopDiscovery() {
         discoveryActive = false;
+        if (pingTask != null) {
+            pingTask.cancel(false);
+            pingTask = null;
+        }
         if (discoverSocket != null) {
             try {
                 discoverSocket.close();
@@ -931,6 +1159,7 @@ public class LanShareProtocol {
                 resItem.put("savedFileName", fileAck.optString("savedFileName", it.fileName));
                 resItem.put("sha256", fileAck.getString("verifiedSha256"));
                 resItem.put("duplicateRenamed", fileAck.optBoolean("duplicateRenamed", false));
+                resItem.put("duplicateSkipped", fileAck.optBoolean("duplicateSkipped", false));
                 resItem.put("sizeBytes", it.file.length());
                 sentItems.put(resItem);
             }
