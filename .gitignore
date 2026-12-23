@@ -1,4 +1,4 @@
-﻿# Dependencies & Build outputs
+# Dependencies & Build outputs
 android-app/node_modules/
 android-app/dist/
 android-app/release/
@@ -12,6 +12,7 @@ android-app/android/capacitor-cordova-android-plugins/
 desktop-app/node_modules/
 desktop-app/renderer-dist/
 desktop-app/release/
+desktop-app/electron/.oauth-build-runtime.cjs
 
 # Internal SHE reports, user databases & backups - NEVER commit!
 lưu trữ data ngoại lệ/

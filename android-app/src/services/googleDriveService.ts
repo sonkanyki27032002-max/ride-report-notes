@@ -48,8 +48,10 @@ export interface DesktopOAuthBridge {
     hasSavedSession: boolean;
     hasRefreshToken: boolean;
     hasLocalClientSecret?: boolean;
+    hasBuiltInInstalledAppConfig?: boolean;
+    readyForZeroConfigSignIn?: boolean;
     tokenExchangeProxyUrl?: string;
-    authExchangeMode?: 'pkce_proxy' | 'pkce_dpapi_secret' | 'pkce_public';
+    authExchangeMode?: 'pkce_proxy' | 'pkce_dpapi_secret' | 'pkce_installed_app' | 'pkce_public';
     tokenExpired: boolean;
     needsReauth: boolean;
     authMethod: 'desktop_pkce_loopback' | null;
@@ -154,6 +156,8 @@ export interface DriveAuthDiagnostics {
   originWarning?: string | null;
   sha1MismatchWarning?: string | null;
   hasLocalClientSecret?: boolean;
+  hasBuiltInInstalledAppConfig?: boolean;
+  readyForZeroConfigSignIn?: boolean;
   tokenExchangeProxyUrl?: string;
   authExchangeMode?: string;
   lastError?: string | null;
@@ -347,6 +351,8 @@ export async function getDriveAuthDiagnostics(silentRefresh = true): Promise<Dri
         ? 'Chưa nhập Google OAuth Desktop Client ID. Vào Cài đặt → Nâng Cao (OAuth) để nhập Desktop Client ID rồi bấm Đăng nhập Google.'
         : null,
       hasLocalClientSecret: Boolean(st.hasLocalClientSecret),
+      hasBuiltInInstalledAppConfig: Boolean(st.hasBuiltInInstalledAppConfig),
+      readyForZeroConfigSignIn: Boolean(st.readyForZeroConfigSignIn),
       tokenExchangeProxyUrl: st.tokenExchangeProxyUrl || '',
       authExchangeMode: st.authExchangeMode || 'pkce_public',
       lastError: st.lastError || null,

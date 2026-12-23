@@ -1201,6 +1201,7 @@ export const SettingsScreen: React.FC<Props> = ({
 
                   {desktopElectron &&
                     !driveState?.isConnected &&
+                    !authDiag?.readyForZeroConfigSignIn &&
                     !authDiag?.hasLocalClientSecret &&
                     !authDiag?.tokenExchangeProxyUrl && (
                       <div className="rounded-2xl p-4 bg-surface-subtle border border-accent-border space-y-2.5 text-xs">
@@ -1808,9 +1809,9 @@ export const SettingsScreen: React.FC<Props> = ({
                         <span className="text-muted">Desktop Exchange Mode / DPAPI Secret:</span>
                         <span className="font-bold text-primary">
                           {authDiag.authExchangeMode} •{' '}
-                          {authDiag.hasLocalClientSecret
-                            ? 'Client Secret đã mã hóa Windows DPAPI'
-                            : 'Chưa lưu Client Secret cục bộ'}
+                          {authDiag.readyForZeroConfigSignIn
+                            ? 'Sẵn sàng Zero-Config (không cần nhập thủ công)'
+                            : 'Chưa cấu hình đầy đủ'}
                         </span>
                       </div>
                     )}

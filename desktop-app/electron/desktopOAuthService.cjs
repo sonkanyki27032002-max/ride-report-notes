@@ -36,6 +36,25 @@ const DEFAULT_SCOPES = [
 
 const EMBEDDED_SECRET_PATTERN = /\bGOCSPX-[A-Za-z0-9_-]{12,}\b/;
 
+function loadBuiltInInstalledAppRuntime() {
+  try {
+    // Loaded strictly in Electron Main Process from gitignored build-time module (NEVER in Git or Renderer!)
+    const mod = require('./.oauth-build-runtime.cjs');
+    if (mod && typeof mod.resolveInstalledAppSecret === 'function') {
+      const val = String(mod.resolveInstalledAppSecret() || '').trim();
+      if (val) {
+        return {
+          clientId: String(mod.installedAppClientId || '').trim(),
+          resolveSecret: () => mod.resolveInstalledAppSecret(),
+        };
+      }
+    }
+  } catch {
+    // Not present in dev/source builds without build-time secret injection
+  }
+  return null;
+}
+
 function base64UrlEncode(buf) {
   return Buffer.from(buf)
     .toString('base64')
@@ -181,6 +200,7 @@ class DesktopOAuthService {
     this.userinfoUrl = endpoints.userinfoUrl || GOOGLE_USERINFO_URL;
 
     this.config = loadDesktopOAuthConfig(configPath);
+    this.builtInRuntime = endpoints.disableBuiltInRuntime ? null : loadBuiltInInstalledAppRuntime();
     this.session = null; // In-memory only: { accessToken, refreshToken, expiresAt, user, grantedScopes, clientId }
     this.refreshPromise = null;
     this.activeAuthServer = null;
@@ -322,6 +342,20 @@ class DesktopOAuthService {
     return Boolean(this.getLocalDpapiClientSecret());
   }
 
+  hasBuiltInInstalledAppConfig() {
+    return Boolean(this.builtInRuntime);
+  }
+
+  resolveTokenExchangeSecret() {
+    const local = this.getLocalDpapiClientSecret();
+    if (local) return { secret: local, source: 'pkce_dpapi_secret' };
+    if (this.builtInRuntime) {
+      const builtIn = String(this.builtInRuntime.resolveSecret() || '').trim();
+      if (builtIn) return { secret: builtIn, source: 'pkce_installed_app' };
+    }
+    return { secret: '', source: 'pkce_public' };
+  }
+
   /**
    * Imports client_id + client_secret directly from a Google Cloud Desktop OAuth JSON file
    * strictly in Electron Main Process memory -> encrypts client_secret with Windows DPAPI.
@@ -405,11 +439,15 @@ class DesktopOAuthService {
 
     const clientId = this.getActiveClientId();
     const hasLocalClientSecret = this.hasLocalDpapiClientSecret();
+    const hasBuiltInInstalledAppConfig = this.hasBuiltInInstalledAppConfig();
     const tokenExchangeProxyUrl = this.getTokenExchangeProxyUrl();
     const hasSavedSession = Boolean(this.session);
     const tokenExpired = this.isAccessTokenExpired();
     const isConnected = Boolean(this.session && !tokenExpired);
     const needsReauth = Boolean(hasSavedSession && tokenExpired);
+    const readyForZeroConfigSignIn = Boolean(
+      clientId && (tokenExchangeProxyUrl || hasLocalClientSecret || hasBuiltInInstalledAppConfig)
+    );
 
     return {
       platform: 'windows-desktop',
@@ -417,11 +455,15 @@ class DesktopOAuthService {
       hasSavedSession,
       hasRefreshToken: Boolean(this.session?.refreshToken),
       hasLocalClientSecret,
+      hasBuiltInInstalledAppConfig,
+      readyForZeroConfigSignIn,
       tokenExchangeProxyUrl,
       authExchangeMode: tokenExchangeProxyUrl
         ? 'pkce_proxy'
         : hasLocalClientSecret
         ? 'pkce_dpapi_secret'
+        : hasBuiltInInstalledAppConfig
+        ? 'pkce_installed_app'
         : 'pkce_public',
       tokenExpired,
       needsReauth,
@@ -453,7 +495,10 @@ class DesktopOAuthService {
       });
       const res = await this.fetchImpl(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-RRN-Client': 'ride-report-notes-desktop',
+        },
         body: JSON.stringify(paramsObj),
       });
       const json = await res.json().catch(() => ({}));
@@ -461,13 +506,13 @@ class DesktopOAuthService {
     }
 
     const body = new URLSearchParams(paramsObj);
-    const localSecret = this.getLocalDpapiClientSecret();
-    if (localSecret) {
-      body.set('client_secret', localSecret);
+    const resolved = this.resolveTokenExchangeSecret();
+    if (resolved.secret) {
+      body.set('client_secret', resolved.secret);
     }
     this.logInfo('Posting token request to Google OAuth endpoint', {
       grantType: paramsObj.grant_type,
-      hasDpapiSecret: Boolean(localSecret),
+      exchangeMode: resolved.source,
     });
     const res = await this.fetchImpl(this.tokenUrl, {
       method: 'POST',
@@ -497,10 +542,11 @@ class DesktopOAuthService {
       );
     }
 
-    // Fail fast BEFORE launching browser if Google Desktop Client has neither DPAPI secret nor PKCE proxy
+    // Fail fast BEFORE launching browser if Google Desktop Client has no built-in config, DPAPI secret, or PKCE proxy
     if (
       !allowPublicPkceWithoutSecret &&
       clientId.endsWith('.apps.googleusercontent.com') &&
+      !this.hasBuiltInInstalledAppConfig() &&
       !this.hasLocalDpapiClientSecret() &&
       !this.getTokenExchangeProxyUrl()
     ) {
@@ -755,6 +801,8 @@ class DesktopOAuthService {
         ? 'pkce_proxy'
         : this.hasLocalDpapiClientSecret()
         ? 'pkce_dpapi_secret'
+        : this.hasBuiltInInstalledAppConfig()
+        ? 'pkce_installed_app'
         : 'pkce_public',
     });
 
