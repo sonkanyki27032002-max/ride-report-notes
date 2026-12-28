@@ -1,21 +1,34 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# ProGuard / R8 rules for Ride Report Notes Android (Capacitor 6 + Native Plugins + Google Sign-In)
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Capacitor core & JavaScript bridge reflection
+-keep class com.getcapacitor.** { *; }
+-keepclassmembers class * extends com.getcapacitor.Plugin {
+    @com.getcapacitor.PluginMethod <methods>;
+    @com.getcapacitor.annotation.ActivityCallback <methods>;
+    @com.getcapacitor.annotation.PermissionCallback <methods>;
+}
+-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep MainActivity and all Ride Report Notes native plugins, storage, LAN & update classes
+-keep class com.sungroup.ridereportnotes.MainActivity { *; }
+-keep class com.sungroup.ridereportnotes.plugins.** { *; }
+-keep class com.sungroup.ridereportnotes.lan.** { *; }
+-keep class com.sungroup.ridereportnotes.storage.** { *; }
+-keep class com.sungroup.ridereportnotes.update.** { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep WebView JS interface methods
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Google Play Services Auth & Sign-In reflection safety
+-keep class com.google.android.gms.auth.** { *; }
+-keep class com.google.android.gms.common.** { *; }
+-dontwarn com.google.android.gms.**
+
+# AndroidX SplashScreen, CustomTabs, DocumentFile, ExifInterface
+-keep class androidx.core.splashscreen.** { *; }
+-keep class androidx.browser.customtabs.** { *; }
+-keep class androidx.documentfile.** { *; }
+-keep class androidx.exifinterface.** { *; }

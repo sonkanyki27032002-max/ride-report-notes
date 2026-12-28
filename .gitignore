@@ -40,7 +40,9 @@ google-services.json
 .env.*
 !.env.example
 
-# OS / IDE
+# OS / IDE / Logs
 .DS_Store
 Thumbs.db
 .idea/
+*.log
+builder-debug.yml

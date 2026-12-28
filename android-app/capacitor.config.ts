@@ -6,7 +6,9 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   android: {
     allowMixedContent: false,
-    captureInput: true,
+    // MUST stay false so Android WebView uses Chromium's native full-editor InputConnection
+    // (captureInput: true forces BaseInputConnection(this, false) and breaks Vietnamese Telex IME on Gboard/Laban Key)
+    captureInput: false,
     webContentsDebuggingEnabled: false,
   },
   plugins: {

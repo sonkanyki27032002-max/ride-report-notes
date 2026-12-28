@@ -674,8 +674,8 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
       'utf8'
     );
     expect(gradle).toContain('applicationId "com.sungroup.ridereportnotes"');
-    expect(gradle).toContain('versionCode 20602');
-    expect(gradle).toContain('versionName "2.6.2"');
+    expect(gradle).toContain('versionCode 20603');
+    expect(gradle).toContain('versionName "2.6.3"');
   });
 
   it('ANDROID AUTO UPDATE: ignores Windows-only releases, verifies official GitHub APK + SHA-256 & anti-downgrade', () => {
@@ -769,7 +769,7 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
       '8A:F8:D3:C2:92:A6:BA:3D:5C:B4:E1:D2:F3:4A:9B:BD:1D:5B:67:E6'
     );
     expect(JSON.stringify(GOOGLE_OAUTH_CONFIG)).not.toContain('GOCSPX-');
-    expect(compareSemVer('2.6.2', '2.6.1')).toBe(1);
+    expect(compareSemVer('2.6.3', '2.6.2')).toBe(1);
 
     const driveJava = fs.readFileSync(
       path.resolve(
@@ -791,6 +791,14 @@ describe('Ride Report Notes Android Core Engine Tests', () => {
       '<data android:scheme="com.googleusercontent.apps.182926987961-p28rndtdo6lj51ihb100f14b8p3927tp" />'
     );
     expect(manifest).not.toContain('android:path="/oauth2redirect"');
+
+    // 4. Verify Android WebView IME composition guard: captureInput MUST be false so Vietnamese Telex (Gboard/Laban Key) works
+    const capConfigTs = fs.readFileSync(
+      path.resolve(__dirname, '../capacitor.config.ts'),
+      'utf8'
+    );
+    expect(capConfigTs).toMatch(/^\s*captureInput:\s*false\b/m);
+    expect(capConfigTs).not.toMatch(/^\s*captureInput:\s*true\b/m);
   });
 
   it('CROSS-PLATFORM ADAPTERS, AUTO-SAVE DRAFTS & LEGACY WEB DB RECOVERY (SunGroupRideReportDB)', async () => {
